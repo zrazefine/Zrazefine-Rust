@@ -1,0 +1,45 @@
+name: ZRAZEFINE · Source migration
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/import-source.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: source-migration
+  cancel-in-progress: false
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Import verified source without upstream history
+        shell: bash
+        run: |
+          set -euo pipefail
+          if test -f Cargo.toml; then
+            echo "Source already imported."
+            exit 0
+          fi
+          src="$RUNNER_TEMP/source"
+          git init "$src"
+          git -C "$src" fetch --depth=1 https://github.com/zrazefine/Zrazefine-ios.git e34ca409602b6ea577d62a8186e1b78ea2ce82f2
+          test "$(git -C "$src" rev-parse FETCH_HEAD)" = e34ca409602b6ea577d62a8186e1b78ea2ce82f2
+          git -C "$src" archive FETCH_HEAD | tar -x -C "$src"
+          # Workflow files require separate GitHub workflow-write permission.
+          rsync -a --exclude='/.git/' --exclude='/.github/workflows/' "$src/" ./
+          test -f Cargo.toml
+          test -f Cargo.lock
+          test -f LICENSE
+          test -f packaging/ios/project.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --stat | tail -10
+          git commit -m "feat: import ZRAZEFINE iOS source"
+          git push origin HEAD:main
+          git push origin HEAD:dev
+          echo "Imported pinned source into main and dev." >> "$GITHUB_STEP_SUMMARY"
