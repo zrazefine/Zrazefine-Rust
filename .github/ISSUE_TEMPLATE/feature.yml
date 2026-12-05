@@ -1,0 +1,11 @@
+name: Feature request
+description: Suggest an improvement
+title: "[Feature request] "
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Idea / Идея
+      description: What should change and why?
+    validations:
+      required: true

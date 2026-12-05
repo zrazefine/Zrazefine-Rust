@@ -1,48 +1,42 @@
-<p align="center"><img src="docs/zrazefine-mark.svg" width="104" alt="ZRAZEFINE"></p>
-<h1 align="center">ZRAZEFINE</h1>
-<p align="center"><a href="README.md">English</a> · <b>Русский</b></p>
-<p align="center">Minecraft на iPhone и iPad. Нативный клиент на Rust.</p>
-<p align="center">
-  <img alt="iOS 15+" src="https://img.shields.io/badge/iOS%20%2F%20iPadOS-15%2B-111111?style=flat-square">
-  <img alt="Java Edition 26.3" src="https://img.shields.io/badge/Java%20Edition-26.3-111111?style=flat-square">
-  <img alt="MIT" src="https://img.shields.io/badge/License-MIT-111111?style=flat-square">
-</p>
-<p align="center">
-  <a href="https://github.com/zrazefine/Zrazefine-ios/actions/workflows/ios.yml"><strong>Скачать сборки</strong></a> ·
-  <a href="https://t.me/onetoller">Telegram</a> ·
-  <a href="https://youtube.com/@onezraze">YouTube</a>
-</p>
+<p align="center"><a href="README.md">English</a> · <a href="README.ru.md">Русский</a></p>
+<p align="center"><img src="docs/brand/banner.svg" alt="ZRAZEFINE Rust Edition" width="100%"></p>
+<p align="center"><img alt="Version 1.0.0" src="https://img.shields.io/badge/version-1.0.0-555555?style=flat-square"> <img alt="iOS 15+" src="https://img.shields.io/badge/iOS-15%2B-555555?style=flat-square"> <a href="https://github.com/zrazefine/Zrazefine-Rust/actions/workflows/zrazefine-beta.yml"><img alt="Build status" src="https://github.com/zrazefine/Zrazefine-Rust/actions/workflows/zrazefine-beta.yml/badge.svg?branch=dev"></a></p>
+<p align="center"><a href="#overview">Обзор</a> · <a href="#download">Скачать</a> · <a href="#features">Возможности</a> · <a href="#documentation">Документация</a> · <a href="#support">Поддержка</a></p>
+
+<a id="overview"></a>
+## Обзор
+
+Нативный неофициальный клиент Minecraft Java Edition 26.3 на Rust для iPhone и iPad. Игра и интерфейс перенесены из проверенного iOS-порта. Требуются совместимое устройство и законный доступ к игре.
+
+<a id="download"></a>
+## Скачать
+
+<p align="center"><a href="https://github.com/zrazefine/Zrazefine-Rust/releases"><img src="https://img.shields.io/badge/Download-ZRAZEFINE-252525?style=for-the-badge&logo=github&logoColor=white" alt="Download"></a></p>
+<p align="center"><a href="https://github.com/zrazefine/Zrazefine-Rust/releases/latest"><b>Stable</b></a> · <a href="https://github.com/zrazefine/Zrazefine-Rust/releases?q=Beta"><b>Beta 🔒</b></a></p>
+
+Stable — публичный IPA после тестирования. Beta — архив AES-256 для тестировщиков. Первый стабильный релиз появится после проверки. Перед заменой приложения сохраните миры из приложения «Файлы».
+
+Установка: скачайте релиз, установите IPA с помощью совместимого средства подписи, запустите клиент и пройдите настройку.
+
+<a id="features"></a>
+## Возможности
+
+| | |
+|---|---|
+| **⚡ Производительность**<br>Нативный Rust и Metal. | **⌘ Управление**<br>Сенсорный интерфейс и настройки ввода. |
+| **◇ Моды**<br>Совместимые контент-паки и нативные моды. | **▣ Совместимость**<br>iOS и iPadOS 15+, arm64. |
+
+<a id="documentation"></a>
+## Документация
+
+[Полное руководство](docs/zrazefine/ru.md) · [Техническая документация](docs/README.md)
+
+<a id="support"></a>
+## Поддержка
+
+[GitHub Issues](https://github.com/zrazefine/Zrazefine-Rust/issues/new/choose) · [Telegram](https://t.me/onetoller) · [YouTube](https://youtube.com/@onezraze) · [Website](https://zrazefine.github.io/Zrazefine-Rust/)
 
 ---
 
-## О проекте
-
-ZRAZEFINE — независимый мобильный клиент с поддержкой iOS 15, нативной производительностью и минималистичным чёрно-белым интерфейсом.
-
-- Minecraft: Java Edition 26.3, реализованный на Rust.
-- Сенсорное управление, поддержка контроллеров и клавиатуры.
-- Настраиваемое меню управления Z и обновлённый экран запуска.
-- Одиночные миры, многопользовательская игра и поддерживаемые наборы ресурсов.
-
-## Скачивание и установка
-
-[Релизы](https://github.com/zrazefine/Zrazefine-ios/releases) · [Сайт проекта](https://zrazefine.github.io/Zrazefine-ios/ru.html)
-
-Собственная версия клиента начинается с **1.0.0**, идентификатор приложения — `com.zrazefine.minecraft`. Перед переходом со старого идентификатора сохраните миры и настройки: iOS считает новую сборку отдельным приложением. Имя публикуемого файла — `ZRAZEFINE-iOS.ipa`.
-
-1. Откройте [сборки iOS](https://github.com/zrazefine/Zrazefine-ios/actions/workflows/ios.yml).
-2. Выберите успешную сборку и скачайте артефакт с неподписанным IPA.
-3. Распакуйте ZIP и установите IPA совместимым способом.
-4. Запустите приложение и выполните первоначальную настройку.
-
-Минимальная целевая версия — iOS/iPadOS 15.0. Работоспособность предыдущей сборки подтверждена пользователем на iPad 9 с iPadOS 15.5; обновлённая сборка и другие устройства требуют отдельной проверки. Для установки неподписанного IPA нужен совместимый инструмент подписи или установки приложений.
-
-## Разработка
-
-GitHub Actions собирает клиент и сохраняет неподписанный IPA. Техническая документация доступна в [docs/ios.md](docs/ios.md) на английском языке. Сообщить о воспроизводимой ошибке можно в разделе [Issues](https://github.com/zrazefine/Zrazefine-ios/issues).
-
-## Лицензия и авторы
-
-Проект поддерживается **ZRAZEFINE**. Это независимая адаптация проектов [Horizon Pocket Edition](https://github.com/shopifygav222/horizon-pocket-edition-ios), [Starling](https://github.com/starling-client/starling) и [Horizon](https://github.com/ludovic111/horizon), распространяемых по лицензии MIT. Авторские права оригинальных разработчиков сохранены: [LICENSE](LICENSE) и [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
-Не является официальным продуктом Minecraft и не связан с Mojang или Microsoft. Игровые файлы загружаются отдельно; для сетевой игры необходима соответствующая учётная запись и право на игру.
+<p align="center"><img src="docs/zrazefine-mark.svg" width="36" alt="Z"></p>
+<p align="center"><sub>Developed by ZRAZEFINE</sub></p>

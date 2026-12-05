@@ -1,1 +1,5 @@
-blank_issues_enabled: true
+blank_issues_enabled: false
+contact_links:
+  - name: Telegram
+    url: https://t.me/onetoller
+    about: Community and project news / Новости и обсуждение

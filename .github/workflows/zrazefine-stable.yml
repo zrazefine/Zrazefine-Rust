@@ -1,0 +1,94 @@
+name: ZRAZEFINE · Stable
+run-name: Publish Stable · ${{ inputs.beta_tag }}
+on:
+  workflow_dispatch:
+    inputs:
+      beta_tag:
+        description: Tested Beta release tag (e.g. v1.0.0-beta.1)
+        type: string
+        required: true
+      changelog:
+        description: Stable release notes
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: zrazefine-stable
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: github.ref_name == 'main'
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.info.outputs.commit }}
+      version: ${{ steps.info.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify tested Beta
+        id: info
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BETA_TAG: ${{ inputs.beta_tag }}
+        run: |
+          set -euo pipefail
+          [[ "$BETA_TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-beta\.[0-9]+$ ]]
+          version="${BASH_REMATCH[1]}"
+          test "$(gh release view "$BETA_TAG" --json isPrerelease --jq .isPrerelease)" = true
+          test "$(gh release view "$BETA_TAG" --json assets --jq '[.assets[] | select(.name | endswith(".7z"))] | length')" = 1
+          git fetch origin main dev --tags
+          commit=$(git rev-list -n 1 "$BETA_TAG")
+          git merge-base --is-ancestor "$commit" origin/dev
+          git merge-base --is-ancestor origin/main "$commit"
+          test "$(git show "$commit:ZRAZEFINE_VERSION")" = "$version"
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "::error::Stable version already exists."
+            exit 1
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+  build:
+    needs: prepare
+    uses: ./.github/workflows/ios.yml
+    with:
+      source_ref: ${{ needs.prepare.outputs.commit }}
+      release_channel: Stable
+      release_version: ${{ needs.prepare.outputs.version }}
+      build_label: ${{ format('{0} Stable', needs.prepare.outputs.version) }}
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: zrazefine-release
+          path: dist
+      - name: Promote tested source and publish IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          CHANGELOG: ${{ inputs.changelog }}
+        run: |
+          set -euo pipefail
+          file="dist/ZRAZEFINE-Rust-$VERSION-Stable.ipa"
+          test -s "$file"
+          git fetch origin main dev --tags
+          git merge-base --is-ancestor origin/main "$COMMIT"
+          git merge-base --is-ancestor "$COMMIT" origin/dev
+          git merge --ff-only "$COMMIT"
+          git push origin HEAD:main
+          printf '%s\n' "$CHANGELOG" > "$RUNNER_TEMP/notes.md"
+          gh release create "v$VERSION" "$file" --target "$COMMIT" --title "ZRAZEFINE $VERSION Stable" --notes-file "$RUNNER_TEMP/notes.md" --latest
+          echo "Published $VERSION Stable." >> "$GITHUB_STEP_SUMMARY"

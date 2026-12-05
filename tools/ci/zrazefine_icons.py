@@ -31,8 +31,11 @@ def render(n):
             # A bright brushed-metal field gives the dark monogram a visible silhouette
             # even on a black iOS home screen. All artwork is opaque RGB.
             glow = max(0.0, 1.0 - ((u - 0.30) ** 2 + (t - 0.18) ** 2) * 2.2)
-            background = 156 + 74 * glow + 12 * (1.0 - t)
-            foreground = 18 + 34 * t
+            background = 12 + 37 * glow
+            # Monochrome glass: a silver rim, dark refractive center and specular band.
+            band = max(0.0, 1.0 - abs(t - 0.30) * 7.5)
+            reflection = max(0.0, 1.0 - abs(t - 0.75) * 10.0)
+            foreground = min(255, 108 + 110 * band + 56 * reflection + 28 * (1.0 - u))
             v = round(background + (foreground - background) * hits / 4)
             rows.extend((v, v, v))
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR",struct.pack(">IIBBBBB",n,n,8,2,0,0,0)) + chunk(b"IDAT",zlib.compress(rows,9)) + chunk(b"IEND",b"")

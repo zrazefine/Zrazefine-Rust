@@ -14,7 +14,7 @@ assert "MARKETING_VERSION:" in project
 assert "IPHONEOS_DEPLOYMENT_TARGET: 15.0" in project
 with (ROOT / "packaging/ios/GameInfo.plist").open("rb") as stream:
     info = plistlib.load(stream)
-assert info["CFBundleDisplayName"] == "ZRAZEFINE"
+assert info["CFBundleDisplayName"] == "Zrazefine"
 assert info["CFBundleName"] == "ZRAZEFINE"
 assert info["MinimumOSVersion"] == "15.0"
 pack = read("crates/horizon-client-render/src/pack_screen.rs")

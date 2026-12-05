@@ -254,6 +254,10 @@ impl Game<'_> {
 
     /// Once at start (the check, in the background), then the download while it runs.
     pub(super) fn poll_update_offer(&mut self) {
+        // ZRAZEFINE distributes iOS updates only on the website and GitHub Releases.
+        if cfg!(target_os = "ios") {
+            return;
+        }
         let offer = &mut self.update_offer;
         if !offer.started {
             offer.started = true;

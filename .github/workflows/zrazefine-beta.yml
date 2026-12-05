@@ -1,0 +1,86 @@
+name: ZRAZEFINE · Beta
+on:
+  push:
+    branches: [dev]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'site/**'
+      - '.github/ISSUE_TEMPLATE/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: zrazefine-beta
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: github.ref_name == 'dev'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.info.outputs.version }}
+      label: ${{ steps.info.outputs.label }}
+      tag: ${{ steps.info.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate Beta configuration
+        id: info
+        env:
+          BETA_PASSWORD: ${{ secrets.BETA_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ "${#BETA_PASSWORD}" -lt 12 ]; then
+            echo "::error::Set BETA_PASSWORD (at least 12 characters) in repository Actions secrets. No IPA was built."
+            exit 1
+          fi
+          version=$(cat ZRAZEFINE_VERSION)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "label=$version Beta.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version-beta.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+  build:
+    needs: prepare
+    uses: ./.github/workflows/ios.yml
+    with:
+      release_channel: Beta
+      release_version: ${{ needs.prepare.outputs.version }}
+      build_label: ${{ needs.prepare.outputs.label }}
+    secrets:
+      beta_password: ${{ secrets.BETA_PASSWORD }}
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: zrazefine-release
+          path: dist
+      - name: Publish only encrypted Beta and keep five releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          LABEL: ${{ needs.prepare.outputs.label }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(dist/*.7z)
+          test "${#assets[@]}" = 1
+          test "$(find dist -type f | wc -l)" = 1
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${assets[0]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" "${assets[0]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "ZRAZEFINE $LABEL" --notes "- Encrypted tester build (AES-256).
+          - iOS & iPadOS 15+.
+          - Password provided separately by the maintainer."
+          fi
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isPrerelease,createdAt --jq '[.[] | select(.isPrerelease and (.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+-beta\\.[0-9]+$")))] | sort_by(.createdAt) | reverse | .[5:][] | .tagName' |
+          while IFS= read -r tag; do
+            gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+          done
+          echo "Published encrypted $LABEL." >> "$GITHUB_STEP_SUMMARY"

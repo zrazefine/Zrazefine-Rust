@@ -1,0 +1,27 @@
+name: Bug report
+description: Report a reproducible problem
+title: "[Bug report] "
+body:
+  - type: input
+    id: device
+    attributes:
+      label: Device and iOS version / Устройство и iOS
+    validations:
+      required: true
+  - type: input
+    id: build
+    attributes:
+      label: Client build / Версия клиента
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps and expected behavior / Шаги и ожидаемый результат
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs / Логи без личных данных
+      description: Remove passwords, tokens and personal information.
