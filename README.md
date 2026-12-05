@@ -1,5 +1,7 @@
 <p align="center"><a href="README.md">English</a> · <a href="README.ru.md">Русский</a></p>
-<p align="center"><img src="docs/brand/banner.svg" alt="ZRAZEFINE Rust Edition" width="100%"></p>
+<p align="center"><img src="docs/zrazefine-mark.svg" alt="ZRAZEFINE" width="112"></p>
+<h1 align="center">ZRAZEFINE</h1>
+<p align="center"><sub>RUST EDITION</sub></p>
 <p align="center"><img alt="Version 1.0.0" src="https://img.shields.io/badge/version-1.0.0-555555?style=flat-square"> <img alt="iOS 15+" src="https://img.shields.io/badge/iOS-15%2B-555555?style=flat-square"> <a href="https://github.com/zrazefine/Zrazefine-Rust/actions/workflows/zrazefine-beta.yml"><img alt="Build status" src="https://github.com/zrazefine/Zrazefine-Rust/actions/workflows/zrazefine-beta.yml/badge.svg?branch=dev"></a></p>
 <p align="center"><a href="#overview">Overview</a> · <a href="#download">Download</a> · <a href="#features">Features</a> · <a href="#documentation">Documentation</a> · <a href="#support">Support</a></p>
 
@@ -23,8 +25,8 @@ Installation: download a release, install the IPA with a compatible signing meth
 
 | | |
 |---|---|
-| **⚡ Performance**<br>Native Rust and Metal. | **⌘ Controls**<br>Touch interface and configurable input. |
-| **◇ Mods**<br>Compatible content packs and native mods. | **▣ Compatibility**<br>iOS and iPadOS 15+, arm64. |
+| **Performance**<br>Native Rust and Metal. | **Controls**<br>Touch interface and configurable input. |
+| **Mods**<br>Compatible content packs and native mods. | **Compatibility**<br>iOS and iPadOS 15+, arm64. |
 
 <a id="documentation"></a>
 ## Documentation
@@ -38,5 +40,4 @@ Installation: download a release, install the IPA with a compatible signing meth
 
 ---
 
-<p align="center"><img src="docs/zrazefine-mark.svg" width="36" alt="Z"></p>
 <p align="center"><sub>Developed by ZRAZEFINE</sub></p>
