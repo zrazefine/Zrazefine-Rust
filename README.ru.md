@@ -1,9 +1,11 @@
-<p align="center"><a href="README.md">English</a> · <a href="README.ru.md">Русский</a></p>
-<p align="center"><img src="docs/zrazefine-mark.svg" alt="ZRAZEFINE" width="112"></p>
-<h1 align="center">ZRAZEFINE</h1>
-<p align="center"><sub>RUST EDITION</sub></p>
-<p align="center"><img alt="Version 1.0.0" src="https://img.shields.io/badge/version-1.0.0-555555?style=flat-square"> <img alt="iOS 15+" src="https://img.shields.io/badge/iOS-15%2B-555555?style=flat-square"> <a href="https://github.com/zrazefine/Zrazefine-Rust/actions/workflows/zrazefine-beta.yml"><img alt="Build status" src="https://github.com/zrazefine/Zrazefine-Rust/actions/workflows/zrazefine-beta.yml/badge.svg?branch=dev"></a></p>
-<p align="center"><a href="#overview">Обзор</a> · <a href="#download">Скачать</a> · <a href="#features">Возможности</a> · <a href="#documentation">Документация</a> · <a href="#support">Поддержка</a></p>
+<p align="center"><sub><a href="README.md">English</a> · <a href="README.ru.md">Русский</a></sub></p>
+<p align="center">
+  <img src="docs/zrazefine-mark.svg" alt="ZRAZEFINE" width="72"><br>
+  <strong>ZRAZEFINE</strong><br>
+  <sub>Minecraft 26.3 · Rust · iOS 15+</sub>
+</p>
+<p align="center"><img alt="Version 1.0.0" src="https://img.shields.io/badge/version-1.0.0-555555?style=flat-square"> <img alt="iOS 15+" src="https://img.shields.io/badge/iOS-15%2B-555555?style=flat-square"></p>
+<p align="center"><a href="#download">Скачать</a> · <a href="#documentation">Документация</a> · <a href="https://t.me/onetoller">Telegram</a></p>
 
 <a id="overview"></a>
 ## Обзор
@@ -19,6 +21,8 @@
 Stable — публичный IPA после тестирования. Beta — архив AES-256 для тестировщиков. Первый стабильный релиз появится после проверки. Перед заменой приложения сохраните миры из приложения «Файлы».
 
 Установка: скачайте релиз, установите IPA с помощью совместимого средства подписи, запустите клиент и пройдите настройку.
+
+<p><a href="https://github.com/zrazefine/Zrazefine-Rust/actions/workflows/zrazefine-beta.yml"><img alt="Build status" src="https://github.com/zrazefine/Zrazefine-Rust/actions/workflows/zrazefine-beta.yml/badge.svg?branch=dev"></a></p>
 
 <a id="features"></a>
 ## Возможности
