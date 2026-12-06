@@ -206,9 +206,86 @@ pub(crate) fn engine_config() -> wasmtime::Config {
     config
 }
 
-pub(crate) fn engine() -> wasmtime::Result<Engine> {
-    let config = engine_config();
+// JIT is opt-in on a real iPhone/iPad. Do not try to change the process's OS permissions.
+#[cfg(target_os = "ios")]
+static IOS_JIT_REQUESTED: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "ios")]
+static IOS_JIT_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "ios")]
+pub(crate) fn read_ios_engine_mode(game_dir: &std::path::Path) {
+    let mode = std::fs::read_to_string(game_dir.join("wasm-engine.txt")).unwrap_or_default();
+    let jit = match mode.trim() {
+        "jit" => true,
+        "interpreter" => false,
+        "" | "auto" => cfg!(target_abi = "sim"),
+        _ => {
+            log::warn!("Unknown wasm-engine.txt value; using Pulley");
+            false
+        }
+    };
+    IOS_JIT_REQUESTED.store(jit, Ordering::Relaxed);
+}
+
+// The iOS JIT has a small native-stack bound, unlike the interpreter's heap-backed guest frames.
+#[cfg(target_os = "ios")]
+fn ios_jit_engine() -> wasmtime::Result<Engine> {
+    let mut config = wasmtime::Config::new();
+    without_threads(&mut config);
+    config.strategy(wasmtime::Strategy::Cranelift);
+    config.cranelift_opt_level(wasmtime::OptLevel::Speed);
+    config.signals_based_traps(false);
+    config.memory_reservation(64 << 20);
+    config.memory_guard_size(0);
+    config.memory_init_cow(false);
+    config.epoch_interruption(true);
+    config.max_wasm_stack(512 << 10);
+    config.async_stack_size(16 << 20);
     let engine = Engine::new(&config)?;
+    // A real, tiny compiled function: engine construction alone does not test executable memory.
+    const PROBE: &[u8] = &[0,97,115,109,1,0,0,0,1,5,1,96,0,1,127,3,2,1,0,
+        7,10,1,6,97,110,115,119,101,114,0,0,10,6,1,4,0,65,42,11];
+    let module = wasmtime::Module::new(&engine, PROBE)?;
+    let mut store = Store::new(&engine, ());
+    store.set_epoch_deadline(1);
+    let instance = wasmtime::Instance::new(&mut store, &module, &[])?;
+    let answer = instance.get_typed_func::<(), i32>(&mut store, "answer")?;
+    if answer.call(&mut store, ())? != 42 {
+        return Err(wasmtime::Error::msg("iOS JIT smoke probe returned the wrong result"));
+    }
+    Ok(engine)
+}
+
+fn check_guest_stack() -> Result<(), &'static str> {
+    #[cfg(target_os = "ios")]
+    if IOS_JIT_ACTIVE.load(Ordering::Relaxed)
+        && stacker::remaining_stack().is_none_or(|bytes| bytes < (4 << 20))
+    {
+        return Err("GuestStackUnavailable: iOS JIT requires 4 MiB of remaining host stack");
+    }
+    horizon_guest_stack::check_current()
+}
+
+pub(crate) fn engine() -> wasmtime::Result<Engine> {
+    #[cfg(target_os = "ios")]
+    let engine = if IOS_JIT_REQUESTED.load(Ordering::Relaxed) {
+        match ios_jit_engine() {
+            Ok(engine) => {
+                IOS_JIT_ACTIVE.store(true, Ordering::Relaxed);
+                log::info!("ZRAZEFINE WASM engine: Cranelift JIT (probe passed)");
+                engine
+            }
+            Err(error) => {
+                log::warn!("ZRAZEFINE JIT unavailable: {error:#}; using Pulley");
+                Engine::new(&engine_config())?
+            }
+        }
+    } else {
+        log::info!("ZRAZEFINE WASM engine: Pulley");
+        Engine::new(&engine_config())?
+    };
+    #[cfg(not(target_os = "ios"))]
+    let engine = Engine::new(&engine_config())?;
     let weak = engine.weak();
     std::thread::Builder::new()
         .name("wasm epoch".into())
@@ -894,7 +971,7 @@ impl WasmMod {
         members: &[Member<'_>],
         cache: Option<&crate::module_cache::ModuleCache>,
     ) -> Result<Vec<Self>, Refusal> {
-        horizon_guest_stack::check_current().map_err(|error| Refusal::Runtime(error.into()))?;
+        check_guest_stack().map_err(|error| Refusal::Runtime(error.into()))?;
         let group: Vec<_> = members
             .iter()
             .filter(|member| member.name != "libstd.so")
@@ -1044,7 +1121,7 @@ impl WasmMod {
             note("called while the thread unwinds".into());
             return Ok(None);
         }
-        if let Err(error) = horizon_guest_stack::check_current() {
+        if let Err(error) = check_guest_stack() {
             log::error!("wasm mod {}: {error}", self.mod_id());
             note(error.into());
             return Ok(None);

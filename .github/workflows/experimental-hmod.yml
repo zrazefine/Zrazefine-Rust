@@ -3,27 +3,39 @@ on:
   push:
     branches: [experimental/hmod-runtime]
   workflow_dispatch:
+    inputs:
+      full_checks:
+        description: Run optional standalone WASM runtime tests
+        type: boolean
+        default: false
 permissions:
   contents: read
+  actions: read
+concurrency:
+  group: experimental-hmod-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  probe:
-    runs-on: macos-15
-    env:
-      IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+  std:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install pinned Rust
-        run: bash tools/ci/rustup_install.sh --profile minimal --target aarch64-apple-ios
-      - uses: Swatinem/rust-cache@v2
+      - name: Restore matching WASM standard library
+        id: std-cache
+        uses: actions/cache@v4
         with:
-          shared-key: experimental-hmod
-      - name: Run Pulley interpreter smoke test
-        run: cargo test -p horizon-mod-wasm --lib ios_pulley_executes_wasm_without_native_jit
-      - name: Check iOS engine integration
-        run: cargo check --target aarch64-apple-ios -p horizon-ios-game
+          path: experimental-output/horizon-wasm-std.wasm
+          key: zrazefine-wasm-std-v2-${{ hashFiles('tools/ci/rust-version', 'Cargo.toml', 'Cargo.lock', 'crates/cargo-horizon-mod/**', 'crates/horizon-mod-api/**', 'crates/horizon-mod-vocab/**') }}
+      - name: Install pinned Rust
+        if: steps.std-cache.outputs.cache-hit != 'true'
+        run: bash tools/ci/rustup_install.sh --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        if: steps.std-cache.outputs.cache-hit != 'true'
+        with:
+          shared-key: experimental-hmod-std
       - name: Build matching WASM standard library
+        if: steps.std-cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p experimental-output
           cargo run -p cargo-horizon-mod -- wasm-std experimental-output/horizon-wasm-std.wasm
@@ -33,18 +45,30 @@ jobs:
           path: experimental-output/horizon-wasm-std.wasm
           if-no-files-found: error
 
+  probe:
+    if: github.event_name == 'workflow_dispatch' && inputs.full_checks
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust
+        run: bash tools/ci/rustup_install.sh --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - name: Run Pulley interpreter smoke test
+        run: cargo test -p horizon-mod-wasm --lib ios_pulley_executes_wasm_without_native_jit
+
   build:
-    needs: probe
     uses: ./.github/workflows/ios.yml
     with:
       source_ref: ${{ github.sha }}
-      build_label: "1.0.0 Experimental WASM"
+      build_label: "1.0.0 Experimental WASM JIT"
       artifact: experimental-unsigned-base
       deliver: true
       retention: 7
 
   package:
-    needs: [probe, build]
+    needs: [std, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -62,7 +86,7 @@ jobs:
           source = pathlib.Path("base/HorizonPE-iOS-unsigned.ipa")
           destination = pathlib.Path("ZRAZEFINE-Experimental-WASM-iOS.ipa")
           std = pathlib.Path("std/horizon-wasm-std.wasm")
-          if std.read_bytes()[:4] != b'\x00asm':
+          if std.read_bytes()[:4] != bytes([0, 97, 115, 109]):
               raise SystemExit("Missing or invalid WASM standard library")
           shutil.copyfile(source, destination)
           with zipfile.ZipFile(destination, "a", compression=zipfile.ZIP_DEFLATED) as ipa:

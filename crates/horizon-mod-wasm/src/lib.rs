@@ -468,6 +468,8 @@ pub fn load_installed(
     player_dir: &Path,
 ) -> Loaded {
     let game_dir = &launch.context.game_dir;
+    #[cfg(target_os = "ios")]
+    runtime::read_ios_engine_mode(game_dir);
     let dev = &launch.context.dev_mods;
     let budget = compile_budget::CompileBudget::read(launch, player_dir);
     // What the game keeps apart from the player's folder, when it does (`logging::private_home`):
