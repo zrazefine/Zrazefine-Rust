@@ -16,6 +16,10 @@ pub use horizon_guest_stack::prepare_main as prepare_main_stack;
 /// compiler's child process here, before Starling stopped running wasm mods; the name stays for
 /// the starts that call it.
 pub fn exit_if_compile_child() {
+    #[cfg(all(feature = "wasm-gameplay-test", not(target_os = "ios")))]
+    if let Some(code) = horizon_mod_wasm::compile_child(std::env::args_os().skip(1)) {
+        std::process::exit(code);
+    }
     horizon_guest_stack::prepare_main();
 }
 

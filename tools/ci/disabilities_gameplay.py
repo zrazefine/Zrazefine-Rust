@@ -8,7 +8,7 @@ import sys
 import tempfile
 import time
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 import agent_control_e2e as control
 import lab

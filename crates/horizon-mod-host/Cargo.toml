@@ -26,6 +26,9 @@ sha2 = "0.10"
 [target.'cfg(target_os = "ios")'.dependencies]
 horizon-mod-wasm = { path = "../horizon-mod-wasm" }
 
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+horizon-mod-wasm = { path = "../horizon-mod-wasm", optional = true }
+
 [lints]
 workspace = true
 
@@ -35,6 +38,7 @@ audio = ["horizon-client/audio"]
 controllers = ["horizon-client/controllers"]
 horizon-extras = ["horizon-client/horizon-extras"]
 testing = ["horizon-client/testing"]
+wasm-gameplay-test = ["dep:horizon-mod-wasm"]
 friends = ["horizon-client/friends"]
 rng-trace = ["horizon-client/rng-trace"]
 system-allocator = ["horizon-client/system-allocator"]

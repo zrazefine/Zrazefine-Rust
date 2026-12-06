@@ -120,11 +120,11 @@ jobs:
           name: disabilities-gameplay-std
           path: build-mod
       - name: Build the integrated client and its controls
-        run: cargo build --locked -p horizon-game --bin horizon-client -p horizon-client-lib --bin horizon-ctl
+        run: cargo build --locked --features horizon-game/wasm-gameplay-test -p horizon-game --bin horizon-client -p horizon-client-lib --bin horizon-ctl
       - name: Prepare the pinned game data
         run: python3 tools/ios_prepare.py --java-home "$JAVA_HOME" --minecraft "$RUNNER_TEMP/minecraft" --work "$RUNNER_TEMP/prepare"
       - name: Exercise all-condition grants, individual removal, aliases and timed grants
         run: |
-          python3 tools/ci/with_xvfb.py python3 mods/disabilities/tests/gameplay.py \
+          python3 tools/ci/with_xvfb.py python3 tools/ci/disabilities_gameplay.py \
             --bin-dir target/debug --resources "$RUNNER_TEMP/prepare/resources" \
             --package build-mod/disabilities.hmod --std build-mod/disabilities-std.wasm

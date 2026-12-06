@@ -76,14 +76,14 @@ pub fn load_code(
         mods.len(),
         "loaded code has checked manifests"
     );
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", feature = "wasm-gameplay-test"))]
     let mut loaded_wasm = horizon_mod_wasm::load_installed(
         launch,
         horizon_client::logging::player_dir_override().unwrap_or(launch.context.home.as_path()),
     );
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", feature = "wasm-gameplay-test"))]
     let mods: Vec<_> = mods.into_iter().chain(std::mem::take(&mut loaded_wasm.mods)).collect();
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", feature = "wasm-gameplay-test"))]
     let code_manifests: Vec<_> = code_manifests.into_iter().chain(loaded_wasm.manifests.iter()).collect();
     let side = launch.installation_side();
     let declared: Vec<_> = code_manifests
@@ -197,7 +197,7 @@ pub fn load_code(
 
 /// The code runtime's services for `entry::start`: no WebAssembly runtime to start, and the Mods
 /// page's reason for a package `load_code` left out for its wasm code.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", feature = "wasm-gameplay-test")))]
 pub fn code_runtime() -> horizon_client::entry::CodeRuntime {
     horizon_client::entry::CodeRuntime {
         initialize: |_| {},
@@ -215,7 +215,7 @@ pub fn code_runtime() -> horizon_client::entry::CodeRuntime {
     }
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", feature = "wasm-gameplay-test"))]
 pub fn code_runtime() -> horizon_client::entry::CodeRuntime {
     horizon_client::entry::CodeRuntime {
         initialize: horizon_mod_wasm::initialize,
@@ -227,7 +227,7 @@ pub fn code_runtime() -> horizon_client::entry::CodeRuntime {
 }
 
 fn wasm_refused(id: &str) -> bool {
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", feature = "wasm-gameplay-test"))]
     if horizon_mod_wasm::refused().iter().any(|(owner, _)| owner == id) {
         return true;
     }
