@@ -553,9 +553,7 @@ impl Loading {
         }
         self.poll_menu_realms(event_loop);
         if self.launcher_active() {
-            if self.launcher_flow() {
-                self.poll_setup();
-            }
+            self.poll_setup();
             if let Some(w) = &self.window {
                 w.request_redraw();
             }
