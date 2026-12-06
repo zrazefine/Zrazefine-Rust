@@ -130,4 +130,8 @@ pub trait ClientViewClientHost {
     /// not change server reach checks or attack cooldowns. None clears an entity override.
     #[access(WorldOnly)]
     fn set_targeting(&self, targeting: ClientTargeting) -> bool;
+    /// Offset the local pick ray and the crosshair (including its attack indicator)
+    /// in degrees, relative to the camera or the touch ray. Zero restores centered aim.
+    #[access(WorldOnly)]
+    fn set_crosshair_offset(&mut self, yaw: f32, pitch: f32) -> bool;
 }

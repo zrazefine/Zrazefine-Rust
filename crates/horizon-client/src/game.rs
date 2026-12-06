@@ -1977,6 +1977,7 @@ struct Game<'a> {
     /// +2): the pick helpers' `&self` reach.
     entity_reach: f64,
     block_reach: f64,
+    crosshair_offset: [f32; 2],
     client_targeting: std::cell::Cell<mod_api::ClientTargeting>,
     /// The part of a right click a guest's packet asks for (game/network/lan_actions/interaction.rs).
     guest_use: Option<GuestUse>,
@@ -2437,12 +2438,19 @@ impl Game<'_> {
         if let Some(e) = self.spectated_camera_snapshot() {
             let [x, y, z] = e.position;
             let eye = [x, y + f64::from(e.eye_height), z];
-            return Some((eye, pick_view_vector(e.y_rot, e.x_rot)));
+            return Some((eye, self.offset_pick_vector(e.y_rot, e.x_rot)));
         }
-        let dir = self
-            .touch_aim_dir()
-            .unwrap_or_else(|| pick_view_vector(self.yaw, self.pitch));
+        let dir = if self.crosshair_offset == [0.0; 2] {
+            self.touch_aim_dir().unwrap_or_else(|| pick_view_vector(self.yaw, self.pitch))
+        } else {
+            let (yaw, pitch) = self.interaction_rotation();
+            self.offset_pick_vector(yaw, pitch)
+        };
         Some((self.eye_position()?, dir))
+    }
+
+    fn offset_pick_vector(&self, yaw: f32, pitch: f32) -> [f64; 3] {
+        pick_view_vector(yaw + self.crosshair_offset[0], (pitch + self.crosshair_offset[1]).clamp(-90.0, 90.0))
     }
     /// The look a use acts with (BlockPlaceContext's rotation) and the server
     /// is told: the view's, or the finger's with tap to interact.
@@ -11431,6 +11439,7 @@ impl<'a> Game<'a> {
             hotbar_presses: horizon_client::input_queue::InputQueue::new(hand::HOTBAR_PRESSES),
             entity_reach: 3.0,
             block_reach: 4.5,
+            crosshair_offset: [0.0; 2],
             client_targeting: Default::default(),
             guest_use: None,
             use_failed: false,

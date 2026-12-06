@@ -334,11 +334,18 @@ impl Game<'_> {
                 self.gui_layer("minecraft:crosshair", batch, |g, batch| {
                     // The custom crosshair takes the sprite's place (the first draw); the
                     // attack indicator stays.
+                    let start = batch.vertices.len();
                     if g.custom_crosshair() {
                         g.draw_custom_crosshair(batch, wi, hi);
                         hud_layout::paint(batch, &g.gui.atlas, &draws[1..]);
                     } else {
                         hud_layout::paint(batch, &g.gui.atlas, &draws);
+                    }
+                    let [yaw, pitch] = g.crosshair_offset;
+                    if [yaw, pitch] != [0.0; 2] {
+                        let focal = batch.height * 0.5 / (g.settings.fov as f32 * 0.5).to_radians().tan();
+                        batch.translate_since(start, (yaw.to_radians().tan() * focal).round(),
+                            (pitch.to_radians().tan() * focal).round());
                     }
                 });
             }
