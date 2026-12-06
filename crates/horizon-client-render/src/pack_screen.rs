@@ -29,9 +29,9 @@ fn drop_info(data: bool) -> Text {
     if cfg!(target_os = "ios") {
         // The Files app shows the game folder as "ZRAZEFINE" (On My iPhone).
         Text::literal(if data {
-            "Put data packs in ZRAZEFINE/datapacks, mods in ZRAZEFINE/horizon-mods (Files app)"
+            "Put data packs in Zrazefine/datapacks, mods in Zrazefine/horizon-mods (Files app)"
         } else {
-            "Put packs in ZRAZEFINE/resourcepacks (Files app)"
+            "Put packs in Zrazefine/resourcepacks (Files app)"
         })
     } else if cfg!(target_os = "android") {
         Text::literal(phone_drop_info(data, phone_game_folder().as_deref()))

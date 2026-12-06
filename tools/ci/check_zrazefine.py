@@ -18,7 +18,7 @@ assert info["CFBundleDisplayName"] == "Zrazefine"
 assert info["CFBundleName"] == "ZRAZEFINE"
 assert info["MinimumOSVersion"] == "15.0"
 pack = read("crates/horizon-client-render/src/pack_screen.rs")
-assert "ZRAZEFINE/resourcepacks" in pack
+assert "Zrazefine/resourcepacks" in pack
 assert "Horizon PE/resourcepacks" not in pack
 assert 'format!("{brand} {} (Rust)"' in read("crates/horizon-client/src/title/draw.rs")
 assert "ZRAZEFINE-iOS.ipa" in read(".github/workflows/ios.yml")

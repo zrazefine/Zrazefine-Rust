@@ -112,6 +112,7 @@ enum Action {
     LauncherMore,
     LauncherFiles,
     LauncherDownload,
+    LauncherVerify,
     LauncherPlay,
     LauncherControls,
     LauncherMods,
@@ -132,6 +133,7 @@ pub(super) struct Setup {
     launcher_page: u8,
     launcher_flow: bool,
     launcher_download: bool,
+    launcher_verifying: bool,
     launcher_since: Cell<Option<Instant>>,
     launcher_buttons: std::cell::RefCell<Vec<([f32; 4], Action)>>,
     /// The Starling folder's setting opened, waiting for the player to come back from it.
@@ -659,7 +661,7 @@ impl Loading {
         }
         if self.setup.offline_saved && matches!(accounts::state(), State::OfflineProfile(_)) {
             self.setup.offline_saved = false;
-            if !cfg!(target_os = "ios") || self.setup.launcher_download {
+            if !self.launcher_active() || self.setup.launcher_download {
                 accounts::download_files();
             }
         }
@@ -728,7 +730,7 @@ impl Loading {
             // The game opens its sound output with the sounds just prepared.
             self.audio = None;
             match self.retry() {
-                Ok(()) => self.setup.starting = !cfg!(target_os = "ios"),
+                Ok(()) => self.setup.starting = !self.launcher_active(),
                 Err(e) => self.failure = Some(e.to_string()),
             }
             return;
@@ -736,7 +738,7 @@ impl Loading {
         if preparer::running() {
             return;
         }
-        if cfg!(target_os = "ios") && !self.setup.launcher_download {
+        if self.launcher_active() && !self.setup.launcher_download {
             return;
         }
         match (accounts::files(), accounts::state()) {
@@ -824,13 +826,26 @@ impl Loading {
         };
         ui.rounded(x, top, 48. * u, 48. * u, 14. * u, glass);
         ui.border(x, top, 48. * u, 48. * u, 14. * u, edge);
-        ui.text_centered(Face::Semibold, 32. * u, x + 24. * u, top + 6. * u, ink, "Z");
+        // Rounded geometric Z from the app icon.
+        let z = [x + 12. * u, top + 13. * u];
+        ui.rounded(z[0], z[1], 24. * u, 5. * u, 2.5 * u, ink);
+        for i in 0..=24 {
+            let t = i as f32 / 24.;
+            ui.rounded(z[0] + (19. * (1. - t)) * u, z[1] + 17. * t * u, 5. * u, 5. * u, 2.5 * u, ink);
+        }
+        ui.rounded(z[0], z[1] + 17. * u, 24. * u, 5. * u, 2.5 * u, ink);
         ui.text(Face::Semibold, 24. * u, x + 60. * u, top + 2. * u, ink, "ZRAZEFINE");
         ui.text(Face::Regular, 13. * u, x + 60. * u, top + 30. * u, muted, "Rust Edition");
-        button(&mut ui, [x + width - 48. * u, top, 48. * u, 48. * u], "•", Action::LauncherProfile, false);
+        let initial = match accounts::state() {
+            State::SignedIn(a) => a.name.chars().next(),
+            State::OfflineProfile(name) => name.chars().next(),
+            _ => None,
+        }.unwrap_or('?').to_uppercase().collect::<String>();
+        button(&mut ui, [x + width - 48. * u, top, 48. * u, 48. * u], &initial, Action::LauncherProfile, false);
 
         if home {
             let ready = self.launcher_ready();
+            button(&mut ui, [x + width - 52. * u, hero_y + 12. * u, 40. * u, 32. * u], "•••", Action::LauncherMore, false);
             let play_w = if wide { 210. * u } else { width - 24. * u };
             let play_label = if ready { tr("Play", "Играть") } else { tr("Download", "Скачать") };
             button(&mut ui, [x + 12. * u, hero_bottom - 62. * u, play_w, 50. * u], play_label, if ready { Action::LauncherPlay } else { Action::LauncherDownload }, false);
@@ -843,7 +858,7 @@ impl Loading {
             }
             let mut y = sy + if wide { 0. } else { 46. * u };
             for (title, detail, action) in [
-                (tr("Game files", "Файлы игры"), tr("Installation and status", "Установка и состояние"), Action::LauncherFiles),
+                (tr("Game files", "Файлы игры"), tr("Download and verify", "Скачать и проверить"), Action::LauncherFiles),
                 (tr("Controls", "Управление"), tr("Touch controls and layout", "Настройки управления и кнопок"), Action::LauncherControls),
                 (tr("Settings", "Настройки"), tr("Additional options", "Дополнительные параметры"), Action::Settings),
             ] {
@@ -875,6 +890,7 @@ impl Loading {
                 ]),
                 3 => (tr("Game files", "Файлы игры"), vec![
                     (if self.launcher_ready() { tr("Play installed game", "Играть") } else { tr("Download game", "Скачать игру") }, if self.launcher_ready() { Action::LauncherPlay } else { Action::LauncherDownload }),
+                    (tr("Verify downloaded files", "Проверить скачанные файлы"), Action::LauncherVerify),
                     (tr("Import prepared files", "Импорт готовых файлов"), Action::Pick),
                     (tr("Back", "Назад"), Action::LauncherHome),
                 ]),
@@ -896,6 +912,17 @@ impl Loading {
                 };
                 ui.text(Face::Regular, 16. * u, x + 8. * u, y, muted, &name);
                 y += 35. * u;
+            }
+            if self.setup.launcher_page == 3 && self.setup.launcher_verifying {
+                let message = match accounts::files() {
+                    Files::Checking => tr("Checking files…", "Проверка файлов…").to_owned(),
+                    Files::Downloading(p) => format!("{} · {} / {} MB", tr("Verifying", "Проверка"), mb(p.bytes), mb(p.bytes_total)),
+                    Files::Ready => tr("Source files verified", "Скачанные файлы проверены").to_owned(),
+                    Files::Failed(_) => tr("Verification failed", "Ошибка проверки").to_owned(),
+                    Files::Missing => tr("Verification cancelled", "Проверка отменена").to_owned(),
+                };
+                ui.text(Face::Regular, 14. * u, x + 8. * u, y, muted, &message);
+                y += 30. * u;
             }
             if self.setup.launcher_page == 4 {
                 ui.text(Face::Regular, 15. * u, x + 8. * u, y, muted, option_env!("ZRAZEFINE_RELEASE_LABEL").unwrap_or("1.0.0"));
@@ -934,17 +961,18 @@ impl Loading {
         let (title, body, note) = texts(&step);
         let mut ui = Ui::new(atlas, batch, (-1.0, -1.0));
         let (w, h) = (ui.w, ui.h);
+        let light = cfg!(target_os = "ios");
+        let page = if light { color::hex(0xe4e9f4, 255) } else { color::bg() };
+        let plate = if light { color::hex(0xf4f6fb, 255) } else { color::raised() };
+        let ink = if light { color::hex(0x171b25, 255) } else { color::text() };
+        let muted = if light { color::hex(0x505b70, 255) } else { color::MUTED };
         if let Some(form) = &self.setup.form {
             ui.fill(
                 0.,
                 0.,
                 w,
                 h,
-                if cfg!(target_os = "ios") {
-                    color::hex(0x080808, 255)
-                } else {
-                    color::bg()
-                },
+                page,
             );
             let mut drawn = [None; 5];
             #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -960,7 +988,7 @@ impl Loading {
                 13.,
                 rect[0] + 72.,
                 rect[1] + 8.,
-                color::text(),
+                ink,
                 &horizon_client::lang::get("starling.diagnostics.title"),
             );
             drawn[4] = Some((rect, Action::Diagnostics));
@@ -980,11 +1008,7 @@ impl Loading {
                 0.0,
                 w,
                 h,
-                if cfg!(target_os = "ios") {
-                    color::hex(0x080808, 255)
-                } else {
-                    color::bg()
-                },
+                page,
             );
         }
         // Out fishing, the card only says how far it is; Back is in the corner.
@@ -1036,11 +1060,7 @@ impl Loading {
         };
         let card = if pond.is_some() {
             color::with_alpha(
-                if cfg!(target_os = "ios") {
-                    color::hex(0x080808, 255)
-                } else {
-                    color::bg()
-                },
+                page,
                 0.88,
             )
         } else {
@@ -1052,20 +1072,20 @@ impl Loading {
         };
         let radius = if cfg!(target_os = "ios") { 24.0 } else { 14.0 };
         let card = if cfg!(target_os = "ios") {
-            color::hex(0x1b1b1b, 232)
+            color::hex(0xf4f6fb, 255)
         } else {
             card
         };
         ui.rounded(x, y, card_w, card_h, radius, card);
-        ui.border(x, y, card_w, card_h, radius, color::hex(0x666666, 155));
+        ui.border(x, y, card_w, card_h, radius, if light { color::hex(0xffffff, 255) } else { color::hex(0x666666, 155) });
         if cfg!(target_os = "ios") {
             ui.text(
                 Face::Semibold,
                 20.0,
                 x + pad,
                 y + pad,
-                color::WHITE,
-                "Z  ZRAZEFINE",
+                ink,
+                "ZRAZEFINE",
             );
         }
         ui.text(
@@ -1073,12 +1093,12 @@ impl Loading {
             18.0,
             x + pad,
             y + pad + brand_h,
-            color::text(),
+            ink,
             title,
         );
         let mut ty = y + pad + brand_h + 26.0 + 12.0;
         for line in &lines {
-            ui.text(Face::Regular, 14.0, x + pad, ty, color::MUTED, line);
+            ui.text(Face::Regular, 14.0, x + pad, ty, muted, line);
             ty += 21.0;
         }
         if let Some(code) = &code {
@@ -1087,7 +1107,7 @@ impl Loading {
                 30.0,
                 x + card_w / 2.0,
                 ty + 8.0,
-                color::text(),
+                ink,
                 code,
             );
             ty += 52.0;
@@ -1102,7 +1122,7 @@ impl Loading {
                 8.0,
                 4.0,
                 if cfg!(target_os = "ios") {
-                    color::WHITE
+                    color::hex(0x778fb7, 255)
                 } else {
                     color::ACCENT
                 },
@@ -1114,7 +1134,7 @@ impl Loading {
                     12.0,
                     x + pad,
                     ty,
-                    color::WHITE,
+                    ink,
                     &format!("{:.0}%", done.clamp(0.0, 1.0) * 100.0),
                 );
                 ty += 18.0;
@@ -1123,7 +1143,7 @@ impl Loading {
         if let Some(note) = &note {
             ty += 8.0;
             for line in note {
-                ui.text(Face::Regular, 12.0, x + pad, ty, color::MUTED, line);
+                ui.text(Face::Regular, 12.0, x + pad, ty, muted, line);
                 ty += 18.0;
             }
         }
@@ -1164,7 +1184,7 @@ impl Loading {
                         },
                     )
                 } else {
-                    (color::raised(), color::text())
+                    (plate, color::text())
                 };
                 ui.rounded(rect[0], rect[1], rect[2], rect[3], 10.0, fill);
                 ui.text_centered(
@@ -1188,7 +1208,7 @@ impl Loading {
                     11.0,
                     x,
                     ly,
-                    color::with_alpha(color::MUTED, 0.6),
+                    color::with_alpha(muted, 0.6),
                     line,
                 );
             }
@@ -1216,7 +1236,7 @@ impl Loading {
                 15.0,
                 rect[0] + rect[2] / 2.0,
                 rect[1] + 9.0,
-                color::text(),
+                ink,
                 "Back",
             );
             drawn[0] = Some((rect, Action::Back));
@@ -1229,7 +1249,7 @@ impl Loading {
             15.0,
             rect[0] + rect[2] / 2.0,
             rect[1] + 8.0,
-            color::text(),
+            ink,
             &horizon_client::lang::get("starling.diagnostics.title"),
         );
         drawn[4] = Some((rect, Action::Diagnostics));
@@ -1388,6 +1408,14 @@ impl Loading {
                 if matches!(accounts::state(), State::SignedIn(_) | State::OfflineProfile(_)) {
                     self.setup.cancelled = false;
                     accounts::download_files();
+                }
+            }
+            Action::LauncherVerify => {
+                if self.launcher_ready() {
+                    self.setup.launcher_verifying = true;
+                    accounts::download_files();
+                } else {
+                    self.setup_action(Action::LauncherDownload);
                 }
             }
             Action::LauncherControls => self.open_menu_options(horizon_client::options_ui::Page::Touch),
