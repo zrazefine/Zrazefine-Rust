@@ -216,20 +216,10 @@ impl Form {
     ) {
         let w = ui.w;
         let cw = (w - 32.).min(520.);
-        let ch = if self.kind == Kind::Ely {
-            352.
-        } else if cfg!(target_os = "ios") {
-            162.
-        } else {
-            206.
-        };
+        let ch = if self.kind == Kind::Ely { 352. } else { 206. };
         let x = (w - cw) / 2.;
         let y = ((available_h - ch) / 2.).max(8.);
         let inner = cw - 32.;
-        let light = cfg!(target_os = "ios");
-        let ink = if light { color::hex(0x171b25, 255) } else { color::text() };
-        let muted = if light { color::hex(0x505b70, 255) } else { color::MUTED };
-        let field = if light { color::hex(0xe4e9f4, 255) } else { color::raised() };
         ui.rounded(
             x,
             y,
@@ -237,7 +227,7 @@ impl Form {
             ch,
             22.,
             if cfg!(target_os = "ios") {
-                color::hex(0xf4f6fb, 255)
+                color::hex(0x1b1b1b, 255)
             } else {
                 color::bg()
             },
@@ -248,7 +238,7 @@ impl Form {
             18.,
             x + 16.,
             y + 14.,
-            ink,
+            color::text(),
             &tr(if self.kind == Kind::Ely {
                 "setup.ely_title"
             } else {
@@ -264,14 +254,14 @@ impl Form {
                 12.,
                 x + 16.,
                 fy,
-                muted,
+                color::MUTED,
                 &tr(if self.kind == Kind::Offline {
                     "name"
                 } else {
                     ["login", "password", "otp"][i]
                 }),
             );
-            ui.rounded(rect[0], rect[1], rect[2], rect[3], 6., field);
+            ui.rounded(rect[0], rect[1], rect[2], rect[3], 6., color::raised());
             if self.focus == Some(i) {
                 ui.border(
                     rect[0],
@@ -303,7 +293,7 @@ impl Form {
                 14.,
                 rect[0] + 8.,
                 rect[1] + 8.,
-                ink,
+                color::text(),
                 &chars.iter().collect::<String>(),
             );
             if self.focus == Some(i) && self.fields[i].cursor_visible() {
@@ -314,7 +304,7 @@ impl Form {
                     .min(chars.len());
                 let before: String = chars.iter().take(cursor).collect();
                 let cx = rect[0] + 8. + ui.measure(Face::Regular, 14., &before);
-                ui.fill(cx, rect[1] + 8., 1., 16., ink);
+                ui.fill(cx, rect[1] + 8., 1., 16., color::text());
             }
         }
         self.rects.set(rects);
@@ -361,7 +351,7 @@ impl Form {
                         color::ACCENT
                     }
                 } else {
-                    field
+                    color::raised()
                 },
             );
             ui.text_centered(
@@ -376,7 +366,7 @@ impl Form {
                         color::ON_ACCENT
                     }
                 } else {
-                    ink
+                    color::text()
                 },
                 &label,
             );

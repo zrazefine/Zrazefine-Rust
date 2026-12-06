@@ -469,20 +469,6 @@ fn decode_resource(source: &ResourceSource, name: &str) -> Result<(u32, u32, Vec
 }
 /// A packed atlas image: sprite name, size and RGBA pixels.
 type PackedImage = (String, u32, u32, Vec<u8>);
-
-// The fixed approved launcher artwork, independent of game packs and title panorama.
-#[cfg(target_os = "ios")]
-fn launcher_art() -> Vec<PackedImage> {
-    [
-        ("zrazefine/hero", include_bytes!("launcher/hero.jpg").as_slice()),
-        ("zrazefine/mark", include_bytes!("launcher/mark.png").as_slice()),
-    ].into_iter().filter_map(|(name, bytes)| {
-        match decode_image_bytes(bytes) {
-            Ok((w, h, rgba)) => Some((name.to_owned(), w, h, rgba)),
-            Err(e) => { log::warn!("ZRAZEFINE launcher artwork: {e}"); None }
-        }
-    }).collect()
-}
 /// A frame of an animated strip at `x, y`, nearest-resampled to the longer
 /// side of the frame: array layers are square, as `Sprites::load` keeps them
 /// for the world's sprite arrays.
@@ -1427,8 +1413,7 @@ impl HudAtlas {
     /// transparent black. Nothing from a pack: the boot screen draws with
     /// the theme's bundled faces, so the font here has no sheets to read.
     pub fn boot() -> Self {
-        // Keep the embedded launcher art outside the font/glyph region.
-        let (width, height) = if cfg!(target_os = "ios") { (2048, 2048) } else { (1024, 1024) };
+        let (width, height) = (1024, 1024);
         let text_rows = 512;
         let glyph_top = text_rows + 4;
         let mut pixels = vec![0u8; (width * height * 4) as usize];
@@ -1454,19 +1439,6 @@ impl HudAtlas {
             "horizon/ui-text".into(),
             rect(0, 0, width, text_rows, width, text_rows),
         );
-        #[cfg(target_os = "ios")]
-        for (index, (name, iw, ih, rgba)) in launcher_art().into_iter().enumerate() {
-            let (px, py) = if index == 0 { (0, 1024) } else { (1500, 1024) };
-            if px + iw <= width && py + ih <= height {
-                for row in 0..ih {
-                    let dst = (((py + row) * width + px) * 4) as usize;
-                    let src = (row * iw * 4) as usize;
-                    let len = (iw * 4) as usize;
-                    pixels[dst..dst + len].copy_from_slice(&rgba[src..src + len]);
-                }
-                sprites.insert(name, rect(px, py, px + iw, py + ih, iw, ih));
-            }
-        }
         let white = sprites["horizon/white"];
         Self {
             pictures: Default::default(),
@@ -1476,7 +1448,7 @@ impl HudAtlas {
                 &sprites,
                 &pixels,
                 (width, height),
-                (glyph_top, 1024 - glyph_top),
+                (glyph_top, height - glyph_top),
                 white,
             ),
             material_maps: Default::default(),
@@ -2079,8 +2051,6 @@ impl HudAtlas {
             edition.3 = pixels;
         }
         images.push(("horizon/white".into(), 4, 4, vec![255; 64]));
-        #[cfg(target_os = "ios")]
-        images.extend(launcher_art());
         // The main menu's Mods button, unless a pack brought its own icon.
         let mods_icon = crate::mods_screen::icon_image();
         if !images.iter().any(|i| i.0 == mods_icon.0) {
