@@ -15,6 +15,26 @@ concurrency:
   group: experimental-hmod-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      reuse: ${{ steps.plan.outputs.reuse }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Reuse the successful base IPA only for this workflow-only repair
+        id: plan
+        run: |
+          set -euo pipefail
+          prior=e5ec56aee53412788feec21eb6cff6081418cf20
+          reuse=false
+          if [ "$(git rev-parse HEAD^)" = "$prior" ] &&
+             [ "$(git diff --name-only "$prior" HEAD)" = ".github/workflows/experimental-hmod.yml" ]; then
+            reuse=true
+          fi
+          echo "reuse=$reuse" >> "$GITHUB_OUTPUT"
   std:
     runs-on: ubuntu-latest
     steps:
@@ -29,7 +49,9 @@ jobs:
           key: zrazefine-wasm-std-v2-${{ hashFiles('tools/ci/rust-version', 'Cargo.toml', 'Cargo.lock', 'crates/cargo-horizon-mod/**', 'crates/horizon-mod-api/**', 'crates/horizon-mod-vocab/**') }}
       - name: Install pinned Rust
         if: steps.std-cache.outputs.cache-hit != 'true'
-        run: bash tools/ci/rustup_install.sh --profile minimal
+        run: |
+          bash tools/ci/rustup_install.sh --profile minimal --component rust-src --target wasm32-unknown-unknown
+          test -f "$(rustc --print sysroot)/lib/rustlib/src/rust/library/Cargo.lock"
       - uses: Swatinem/rust-cache@v2
         if: steps.std-cache.outputs.cache-hit != 'true'
         with:
@@ -59,6 +81,8 @@ jobs:
         run: cargo test -p horizon-mod-wasm --lib ios_pulley_executes_wasm_without_native_jit
 
   build:
+    needs: plan
+    if: needs.plan.outputs.reuse != 'true'
     uses: ./.github/workflows/ios.yml
     with:
       source_ref: ${{ github.sha }}
@@ -68,7 +92,8 @@ jobs:
       retention: 7
 
   package:
-    needs: [std, build]
+    needs: [plan, std, build]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.std.result == 'success' && (needs.build.result == 'success' || (needs.plan.outputs.reuse == 'true' && needs.build.result == 'skipped')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -76,9 +101,17 @@ jobs:
           name: experimental-hmod-std
           path: std
       - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.reuse != 'true'
         with:
           name: experimental-unsigned-base
           path: base
+      - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.reuse == 'true'
+        with:
+          name: experimental-unsigned-base
+          path: base
+          github-token: ${{ github.token }}
+          run-id: 47656295838
       - name: Bundle matching standard library beside the unsigned executable
         run: |
           python3 - <<'PY'
