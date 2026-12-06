@@ -6,13 +6,19 @@ on:
         description: Run the packaged mod in a fresh integrated world
         type: boolean
         default: false
+      package_run:
+        description: Optional previous build of the same mod and runtime for a gameplay retry
+        type: string
+        default: ''
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: disabilities-hmod-${{ inputs.gameplay }}
   cancel-in-progress: true
 jobs:
   hmod:
+    if: inputs.package_run == ''
     runs-on: ubuntu-latest
     timeout-minutes: 65
     steps:
@@ -91,7 +97,7 @@ jobs:
           path: ${{ runner.temp }}/disabilities-std.wasm
           retention-days: 1
   gameplay:
-    if: inputs.gameplay
+    if: always() && !cancelled() && inputs.gameplay && (needs.hmod.result == 'success' || inputs.package_run != '')
     needs: hmod
     runs-on: ubuntu-latest
     timeout-minutes: 100
@@ -107,21 +113,33 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev mesa-vulkan-drivers xvfb
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev mesa-vulkan-drivers xvfb
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: disabilities-gameplay
+          cache-on-failure: true
       - uses: actions/download-artifact@v4
         with:
           name: Disabilities-ZRAZEFINE-test-hmod
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.package_run || github.run_id }}
           path: build-mod
       - uses: actions/download-artifact@v4
         with:
           name: disabilities-gameplay-std
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.package_run || github.run_id }}
           path: build-mod
       - name: Build the integrated client and its controls
         run: cargo build --locked --features horizon-game/wasm-gameplay-test -p horizon-game --bin horizon-client -p horizon-client-lib --bin horizon-ctl
+      - name: Restore prepared world-test resources
+        id: game-data
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/prepare/resources
+          key: disabilities-game-data-${{ runner.os }}-${{ hashFiles('research-lock.json', 'crates/horizon-prepare/**', 'tools/ios_prepare.py') }}
       - name: Prepare the pinned game data
+        if: steps.game-data.outputs.cache-hit != 'true'
         run: python3 tools/ios_prepare.py --java-home "$JAVA_HOME" --minecraft "$RUNNER_TEMP/minecraft" --work "$RUNNER_TEMP/prepare"
       - name: Exercise all-condition grants, individual removal, aliases and timed grants
         run: |
