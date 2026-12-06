@@ -12,7 +12,7 @@ use mod_api::{
     AttributeModifier, AttributeOperation, ModifierLifetime,
     Identifier, ModelRef, ModelInstance, ModelBakingCompletedEvent, StandaloneModelsEvent,
     RenderLevelStage, RenderLevelStageEvent, GuiLayerPreEvent, GuiLayerPostEvent, GuiRenderPostEvent,
-    ScreenRenderPostEvent, ScreenMouseButtonPressedPreEvent,
+    ScreenRenderPostEvent, ScreenMouseButtonPressedPreEvent, ItemTooltipEvent, MusicEvent,
 
 };
 use std::collections::BTreeMap;
@@ -196,6 +196,8 @@ static CLIENT:LazyLock<Mutex<Option<State>>>=LazyLock::new(||Mutex::new(None));
 static CLIENT_TICKS:std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::new(0);
 static SHADOW_MODEL:Mutex<Option<ModelRef>>=Mutex::new(None);
 static FIGURE_MODEL:Mutex<Option<ModelRef>>=Mutex::new(None);
+const FIGURE_PARTS:[&str;6]=["disabilities:block/figure_head","disabilities:block/figure_body","disabilities:block/figure_right_arm","disabilities:block/figure_left_arm","disabilities:block/figure_right_leg","disabilities:block/figure_left_leg"];
+static FIGURE_MODELS:Mutex<[Option<ModelRef>;6]>=Mutex::new([None;6]);
 #[derive(Default)]
 struct Apparition { position:Option<[f64;3]>, age:u32, rng:u64 }
 static APPARITION:LazyLock<Mutex<Apparition>>=LazyLock::new(||Mutex::new(Apparition{rng:0x9e3779b97f4a7c15,..Apparition::default()}));
@@ -290,7 +292,8 @@ fn modifiers(host: &mut dyn ServerHost, s: &State, old: u32) {
     let changed = s.mask ^ old;
     let n = &s.name;
     // Original uses zero movement-speed multiplier; the modifier is transient.
-    if changed & (1<<10) != 0 { attr(host,n,"movement_speed","leg",-1.0,"add_multiplied_total",s.has(10)); }
+    // Remove the obsolete zero-speed modifier from older saves; the input hook handles hopping.
+    if changed & (1<<10) != 0 { attr(host,n,"movement_speed","leg",-1.0,"add_multiplied_total",false); }
     if changed & (1<<12) != 0 {
         attr(host,n,"scale","short_scale",-0.1667,"add_value",s.has(12));
         attr(host,n,"block_interaction_range","short_block",-0.5,"add_value",s.has(12));
@@ -735,6 +738,11 @@ impl Hooks for Mod {
         if let Some(s)=state.as_ref(){
             if let Some(slot)=host.local_player().and_then(|p|p.selected_slot(host)){reveal_client(s,slot);}
         }else if let Ok(mut r)=REVEALED.lock(){*r=(0,0);}
+        if state.as_ref().is_some_and(|s|s.has(15))&&host.playing(){
+            let ticks=CLIENT_TICKS.load(std::sync::atomic::Ordering::Relaxed);
+            if ticks%173==37{let _=host.click_mapping("key.use");}
+            if ticks%227==71{let _=host.click_mapping("key.attack");}
+        }
         let apparition=state.as_ref().is_some_and(|s|s.has(4));
         if let Ok(mut a)=APPARITION.lock(){a.update(host,apparition);}
         if let Ok(mut value)=CLIENT.lock(){*value=state;}
@@ -745,6 +753,14 @@ impl Hooks for Mod {
     fn play_level_sound_at_entity(&self,host:HostSide<'_>,_:&mut PlayLevelSoundAtEntityEvent<'_>)->Flow{
         if matches!(host,HostSide::Client(_))&&client_has(2){Flow::Cancel}else{Flow::Continue}
     }
+    fn music(&self,_host:&dyn ClientHost,event:&mut MusicEvent<'_>){
+        if client_has(2){*event.volume=0.0;}
+    }
+    fn item_tooltip(&self,host:&dyn ClientHost,event:&mut ItemTooltipEvent<'_>){
+        if client_has(11)&&event.stack.item().id(host)!="disabilities:controller"{
+            for (line,_) in event.lines.iter_mut(){line.style.obfuscated=Some(true);}
+        }
+    }
     fn client_chat_received(&self,_host:&mut dyn ClientHost,event:&mut ClientChatReceivedEvent<'_>)->Flow{
         if !event.system && client_has(11){event.message.style.obfuscated=Some(true);}
         Flow::Continue
@@ -752,6 +768,11 @@ impl Hooks for Mod {
     fn movement_input(&self,_host:&dyn ClientHost,event:&mut MovementInputEvent){
         let Some(s)=client()else{return;};
         if s.has(0){event.sprint=false;}
+        // A missing leg is a hopping challenge rather than a total movement lock.
+        if s.has(10)&&!event.jump&&_host.local_player().is_some_and(|p|p.entity().on_ground(_host)==Some(true)){
+            event.forward=0.0;event.strafe=0.0;event.sprint=false;
+            event.forward_key=false;event.backward_key=false;event.left_key=false;event.right_key=false;
+        }
         if s.episode>0||s.sleep_episode>0{
             event.forward=0.0;event.strafe=0.0;event.jump=false;event.sprint=false;
             event.forward_key=false;event.backward_key=false;event.left_key=false;event.right_key=false;
@@ -782,11 +803,13 @@ impl Hooks for Mod {
     fn standalone_models(&self,_:&RegistrationContext,event:&mut StandaloneModelsEvent<'_>){
         event.models.push("disabilities:block/shadow".into());
         event.models.push("disabilities:block/figure".into());
+        for name in FIGURE_PARTS{event.models.push(name.into());}
     }
     fn model_baking_completed(&self,host:&mut dyn ClientHost,_:&mut ModelBakingCompletedEvent){
         let assets=host.render_assets();
         if let Ok(mut slot)=SHADOW_MODEL.lock(){*slot=Identifier::parse("disabilities:block/shadow").ok().and_then(|id|assets.model(&id).ok());}
         if let Ok(mut slot)=FIGURE_MODEL.lock(){*slot=Identifier::parse("disabilities:block/figure").ok().and_then(|id|assets.model(&id).ok());}
+        if let Ok(mut slots)=FIGURE_MODELS.lock(){*slots=FIGURE_PARTS.map(|name|Identifier::parse(name).ok().and_then(|id|assets.model(&id).ok()));}
     }
     fn render_level_stage(&self,_:&dyn ClientHost,event:&mut RenderLevelStageEvent<'_>){
         if event.stage!=RenderLevelStage::AfterLevel{return;}
@@ -800,8 +823,27 @@ impl Hooks for Mod {
     fn render_living_pre(&self,_host:&dyn ClientHost,event:&mut RenderLivingPreEvent<'_>)->Flow{
         if !client_has(25)||event.entity.kind=="minecraft:player"{return Flow::Continue;}
         let Some(model)=FIGURE_MODEL.lock().ok().and_then(|v|*v)else{return Flow::Continue;};
-        event.draw.push();event.draw.translate([-0.5,0.0,-0.5]);
-        let drawn=event.draw.model(model,0xffffffff).is_ok();
+        let parts=FIGURE_MODELS.lock().ok().map(|p|*p).unwrap_or([None;6]);
+        event.draw.push();
+        if event.entity.baby{event.draw.scale([0.5;3]);}
+        if event.entity.death_time>0{let a=(((event.entity.death_time as f32+event.entity.partial)/20.0).clamp(0.0,1.0)).sqrt()*90.0;event.draw.rotate_about([0.0,0.0,1.0],a,[0.0,0.0,0.0]);}
+        event.draw.translate([-0.5,0.0,-0.5]);
+        let tint=if event.entity.hurt_time>0{0xffff8888}else{0xffffffff};
+        let drawn=if parts.iter().all(Option::is_some){
+            // Use the source mob’s interpolated walk cycle, not an idle animation clock.
+            let swing=(event.entity.walk_position*0.6662).cos()*event.entity.walk_speed*1.4*180.0/std::f32::consts::PI;
+            let pivots=[[0.5,1.5,0.5],[0.5,0.75,0.5],[0.125,1.5,0.5],[0.875,1.5,0.5],[0.375,0.75,0.5],[0.625,0.75,0.5]];
+            let angles=[event.entity.pitch,0.0,-swing,swing,swing,-swing];
+            let mut ok=true;
+            for i in 0..6{if let Some(part)=parts[i]{
+                event.draw.push();
+                if i==0{event.draw.rotate_about([0.0,1.0,0.0],-event.entity.head_yaw,pivots[i]);}
+                event.draw.rotate_about([1.0,0.0,0.0],angles[i],pivots[i]);
+                ok &= event.draw.model(part,tint).is_ok();
+                event.draw.pop();
+            }}
+            ok
+        }else{event.draw.model(model,tint).is_ok()};
         event.draw.pop();
         if drawn{Flow::Cancel}else{Flow::Continue}
     }
