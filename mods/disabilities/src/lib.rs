@@ -940,6 +940,19 @@ mod tests {
         assert_eq!(hud_color(0x80ff0000,true),0x80363636);
         assert_eq!(hud_color(0xffaaaaaa,true),0xffaaaaaa);
     }
+    #[test] fn task_hud_displays_target_progress_and_rounded_deadline(){
+        let mut s=State::new("Tester".into(),2);
+        s.task=1;s.task_target=6;s.task_progress=2;s.task_left=81;
+        let parts=task_segments(&s);
+        assert!(parts[1].0.contains("6"));
+        assert!(parts[2].0.contains("2/6"));
+        assert!(parts[3].0.contains("5s"));
+        assert_eq!(parts[0].1,0xff5555ff);
+        assert_eq!(parts[3].1,0xffff5555);
+        s.ru=true;
+        let ru=task_segments(&s);
+        assert!(ru[3].0.contains("5с"));
+    }
     #[test] fn inventory_mapping(){
         assert_eq!(player_slot(None,46,9),Some(9));
         assert_eq!(player_slot(None,46,36),Some(0));
