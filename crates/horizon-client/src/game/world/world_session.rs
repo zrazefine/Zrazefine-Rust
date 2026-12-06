@@ -364,6 +364,7 @@ impl Game<'_> {
         self.crosshair_offset = [0.0; 2];
         self.hidden_inventory_slots = 0;
         self.drop_input_blocked = false;
+        self.blindness_sprint_allowed = false;
         self.game_text_obfuscated = false;
         self.audio.set_muted_sources(0);
         self.destroying.clear();

@@ -90,7 +90,7 @@ struct State {
     task_punishing:bool,
     task_penalty_ticks:u32,
     task_block:String,
-    last_health:Option<f32>,
+    network_id: Option<i32>,
     episode_guard:u32,
     asthma_damage_ticks:u32,
     cake_baseline:Option<i32>,
@@ -113,7 +113,7 @@ impl State {
             motion: false, window: None, applied: 0, cancer_loss: 0, sprint: 0,
             task: 0, task_left: 0, task_baseline: 0, task_target: 0, task_progress: 0,
             task_cooldown:300,task_grace:0,task_violated:0,task_punishing:false,task_penalty_ticks:0,task_block:String::new(),
-            last_health:None,episode_guard:0,asthma_damage_ticks:0,cake_baseline:None,vertigo_ticks:0,vertigo_dir:1,
+            network_id:None,episode_guard:0,asthma_damage_ticks:0,cake_baseline:None,vertigo_ticks:0,vertigo_dir:1,
             was_crouching: false, was_grounded: true, episode: 0, sleep_episode: 0,
             hidden_slots:0,hidden_epoch:0,shuffled_slots:0,hidden_items:vec![None;36],excluded: 0 }
     }
@@ -394,18 +394,16 @@ fn random_word(host:&dyn ClientHost,fx:&mut ClientFx)->Option<String>{
 }
 fn client()->Option<State>{CLIENT.lock().ok()?.clone()}
 fn client_has(n:usize)->bool{CLIENT.lock().is_ok_and(|s|s.as_ref().is_some_and(|s|s.has(n)))}
+static LARGE_HITS: LazyLock<Mutex<BTreeMap<i32, u32>>> = LazyLock::new(Default::default);
 static STATES: LazyLock<Mutex<BTreeMap<u128, State>>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
 fn snapshot(id: u128) -> Option<State> { STATES.lock().ok()?.get(&id).cloned() }
-fn valid_name(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 16 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-}
 fn state_for(host: &mut dyn ServerHost, uuid: u128) -> Option<State> {
     if let Some(s) = snapshot(uuid) { return Some(s); }
     let player = host.player(uuid)?;
     let name = player.name(host)?;
-    if !valid_name(&name) { return None; }
     let mut loaded=SAVE.get_existing(host,Holder::Player(uuid)).ok().flatten().unwrap_or_else(||State::new(name.clone(),uuid));
     loaded.name=name;
+    loaded.network_id=Some(player.entity().id() as i32);
     let clock = *run::CLOCK.lock().unwrap().get_or_insert_with(||run::Clock::from_player(&loaded));
     clock.copy_to(&mut loaded);
     if loaded.rng==1 {loaded.rng=((uuid^(uuid>>64)) as u64)|1;}
@@ -418,17 +416,14 @@ fn state_for(host: &mut dyn ServerHost, uuid: u128) -> Option<State> {
 fn say(host: &mut dyn ServerHost, id: u128, text: impl Into<String>) {
     if let Some(p) = host.player(id) { let _ = p.tell(host, Text::literal(text.into())); }
 }
-fn run(host: &mut dyn ServerHost, cmd: String) -> bool { host.commands().run_command(&cmd) }
-fn effect(host: &mut dyn ServerHost, name: &str, id: &str, seconds: u32, amplifier: u32) {
-    let Some(p)=host.players().player_by_name(name) else{return;};
+fn effect(host: &mut dyn ServerHost, p: PlayerRef, id: &str, seconds: u32, amplifier: u32) {
     let Some(key)=host.effect_key(&format!("minecraft:{id}")) else{return;};
     // Keep visual effect hidden where the original uses a hidden status.
     let shown=id!="blindness";
     let active=ActiveEffect::new(key,(seconds*20) as i32,amplifier as i32,false,shown,shown);
     let _=LivingRef::new(p.entity()).add_effect(host,&active);
 }
-fn attr(host: &mut dyn ServerHost, name: &str, attr: &str, key: &str, amount: f64, op: &str, on: bool) {
-    let Some(p)=host.players().player_by_name(name)else{return;};
+fn attr(host: &mut dyn ServerHost, p: PlayerRef, attr: &str, key: &str, amount: f64, op: &str, on: bool) {
     let living=LivingRef::new(p.entity());
     let Ok(id)=mod_api::Identifier::from_parts("disabilities",key) else{return;};
     let attribute=format!("minecraft:{attr}");
@@ -439,31 +434,33 @@ fn attr(host: &mut dyn ServerHost, name: &str, attr: &str, key: &str, amount: f6
         let _=living.remove_attribute_modifier(host,&attribute,&id);
     }
 }
-fn grayscale(host:&mut dyn ServerHost,s:&State){
+fn grayscale(host:&mut dyn ServerHost,id:u128,s:&State){
+    let Some(p)=host.player(id) else {return};
     // Use the existing vanilla 26.3 server post-effect route. Never clear another pack's effects.
     let action=if s.has(1){"add"}else{"remove"};
-    let _=run(host,format!("posteffect {action} {} disabilities:grayscale",s.name));
+    let _=p.entity().run_command(host,&format!("posteffect {action} @s disabilities:grayscale"),mod_api::PermissionLevel::Gamemasters);
 }
-fn modifiers(host: &mut dyn ServerHost, s: &State, old: u32) {
+fn modifiers(host: &mut dyn ServerHost, id:u128, s: &State, old: u32) {
     let changed = s.mask ^ old;
-    let n = &s.name;
+    if changed == 0 {return;}
+    let Some(p)=host.player(id) else {return};
     // Original uses zero movement-speed multiplier; the modifier is transient.
 
-    if changed & (1<<10) != 0 { attr(host,n,"movement_speed","leg",-1.0,"add_multiplied_total",s.has(10)); }
+    if changed & (1<<10) != 0 { attr(host,p,"movement_speed","leg",-1.0,"add_multiplied_total",s.has(10)); }
     if changed & (1<<12) != 0 {
-        attr(host,n,"scale","short_scale",-0.1667,"add_value",s.has(12));
-        attr(host,n,"block_interaction_range","short_block",-0.5,"add_value",s.has(12));
-        attr(host,n,"entity_interaction_range","short_entity",-0.5,"add_value",s.has(12));
+        attr(host,p,"scale","short_scale",-0.1667,"add_value",s.has(12));
+        attr(host,p,"block_interaction_range","short_block",-0.5,"add_value",s.has(12));
+        attr(host,p,"entity_interaction_range","short_entity",-0.5,"add_value",s.has(12));
     }
     if changed & (1<<20) != 0 {
-        attr(host,n,"attack_speed","arthritis_attack",-0.4,"add_multiplied_total",s.has(20));
-        attr(host,n,"block_break_speed","arthritis_mine",-0.4,"add_multiplied_total",s.has(20));
+        attr(host,p,"attack_speed","arthritis_attack",-0.4,"add_multiplied_total",s.has(20));
+        attr(host,p,"block_break_speed","arthritis_mine",-0.4,"add_multiplied_total",s.has(20));
     }
     if changed & (1<<21) != 0 {
-        attr(host,n,"fall_damage_multiplier","brittle_mult",1.0,"add_multiplied_total",s.has(21));
-        attr(host,n,"safe_fall_distance","brittle_safe",-1.5,"add_value",s.has(21));
+        attr(host,p,"fall_damage_multiplier","brittle_mult",1.0,"add_multiplied_total",s.has(21));
+        attr(host,p,"safe_fall_distance","brittle_safe",-1.5,"add_value",s.has(21));
     }
-    if changed & (1<<7) != 0 { attr(host,n,"max_health","health_loss",-(s.cancer_loss as f64),"add_value",s.has(7)&&s.cancer_loss>0); }
+    if changed & (1<<7) != 0 { attr(host,p,"max_health","health_loss",-(s.cancer_loss as f64),"add_value",s.has(7)&&s.cancer_loss>0); }
 }
 fn item(host: &dyn ServerHost, id: &str, label: &str) -> Option<ItemStack> {
     // All labels are controlled literals (the only substitutions are booleans and integers).
@@ -560,8 +557,8 @@ fn commit_change(host:&mut dyn ServerHost,id:u128, mut next: State, old:u32) {
     next.applied=next.mask;
     if let Ok(mut states)=STATES.lock(){states.insert(id,next.clone());}
     persist(host,id,&next);
-    modifiers(host,&next,old);
-    if (old ^ next.mask) & (1<<1) != 0{grayscale(host,&next);}
+    modifiers(host,id,&next,old);
+    if (old ^ next.mask) & (1<<1) != 0{grayscale(host,id,&next);}
     if old & (1<<14) != 0 && !next.has(14){
         if let Some(p)=host.player(id){
             let e=p.entity();
@@ -726,7 +723,6 @@ fn sugar_damage(item:&str)->u32{
 fn tick_player(host:&mut dyn ServerHost,id:u128,clock:run::Clock,due:bool){
     let Some(p)=host.player(id)else{return;};
     let Some(mut s)=state_for(host,id)else{return;};
-    if !valid_name(&s.name){return;}
     clock.copy_to(&mut s);
     s.elapsed=s.elapsed.wrapping_add(1);
     let start_hidden=(s.hidden_slots,s.hidden_epoch);
@@ -738,21 +734,19 @@ fn tick_player(host:&mut dyn ServerHost,id:u128,clock:run::Clock,due:bool){
     let sprinting=entity.is_sprinting(host).unwrap_or(false);
     let grounded=entity.on_ground(host).unwrap_or(true);
     let protected=p.is_creative(host)==Some(true)||p.is_spectator(host)==Some(true);
-    let name=s.name.clone();
     let old=s.applied;
     s.applied=s.mask;
     let t=s.elapsed;
     // Continuous effects expire on their own when the challenge is removed.
-    if s.has(0){effect(host,&name,"blindness",2,0);}
+    if s.has(0){effect(host,p,"blindness",2,0);}
     if s.has(7) && s.random(2700)==0 {
         s.cancer_loss=(s.cancer_loss+1).min(14);
-        attr(host,&name,"max_health","health_loss",-(s.cancer_loss as f64),"add_value",true);
+        attr(host,p,"max_health","health_loss",-(s.cancer_loss as f64),"add_value",true);
     }
     // The apparition is client-only world geometry, not an actual mob or smoke particles.
     let living=LivingRef::new(entity);
     let hp=living.health(host).unwrap_or(20.0);
-    let damage=s.last_health.map_or(0.0,|previous|(previous-hp).max(0.0));
-    s.last_health=Some(hp);
+    let hits = LARGE_HITS.lock().unwrap().remove(&(entity.id() as i32)).unwrap_or(0);
     s.clear_inactive_state();
     s.episode_guard=s.episode_guard.saturating_sub(1);
     // Compare the trigger set against the original: damage, hunger or a harmful game effect.
@@ -764,7 +758,7 @@ fn tick_player(host:&mut dyn ServerHost,id:u128,clock:run::Clock,due:bool){
         }else{
             let hungry=p.food(host).is_some_and(|f|f.level<10);
             let harmful=living.effects(host).is_some_and(|effects|effects.iter().any(|e|e.show_icon && e.id.category(host)==Some(EffectCategory::Harmful)));
-            if (damage>4.0&&s.random(2)==0)||((hungry||harmful)&&s.random(200)==0){s.episode=80;}
+            if (0..hits).any(|_|s.random(2)==0)||((hungry||harmful)&&s.random(200)==0){s.episode=80;}
         }
     }
     s.sleep_episode=0;
@@ -819,11 +813,11 @@ fn tick_player(host:&mut dyn ServerHost,id:u128,clock:run::Clock,due:bool){
                 let min=bounds[0].map(|v|v-2.0);let max=bounds[1].map(|v|v+2.0);
                 found=level.entities_in(host,min,max).is_some_and(|es|es.iter().any(|e|e.kind(host).is_some_and(|k|k.id(host)=="minecraft:bee") && e.nbt(host).is_some_and(|data|matches!(data.get(&"HasNectar".into()),Some(Tag::Byte(1)|Tag::Int(1))))));
             }}
-            if found{effect(host,&name,"poison",5,0);}
+            if found{effect(host,p,"poison",5,0);}
         }
     }
     if s.has(24)&&s.motion{
-        if s.vertigo_ticks>0{s.vertigo_ticks-=1;effect(host,&name,"nausea",5,0);}
+        if s.vertigo_ticks>0{s.vertigo_ticks-=1;effect(host,p,"nausea",5,0);}
         else if s.random(1500)==0{s.vertigo_ticks=160;s.vertigo_dir=if s.random(2)==0{-1}else{1};}
     }else{s.vertigo_ticks=0;}
     if s.has(3)||s.has(28){
@@ -837,8 +831,8 @@ fn tick_player(host:&mut dyn ServerHost,id:u128,clock:run::Clock,due:bool){
     }else{s.cake_baseline=None;}
     // Refresh persisted/visible state after the effects and retry transient modifiers periodically.
     let previous=if t%100==0{!s.mask}else{old};
-    modifiers(host,&s,previous);
-    if (s.mask^old)&(1<<1)!=0{grayscale(host,&s);}
+    modifiers(host,id,&s,previous);
+    if (s.mask^old)&(1<<1)!=0{grayscale(host,id,&s);}
     let sync=t%20==0||granted.is_some()||start_hidden!=(s.hidden_slots,s.hidden_epoch)||old_episode!= (s.episode>0);
     if sync{persist(host,id,&s);}
     let menu_open=sync&&s.window.is_some();
@@ -909,11 +903,13 @@ impl Hooks for Mod {
         let key=r.item_key("disabilities:controller");r.item_part(key,Controller);
     }
     fn player_logged_in(&self,host:&mut dyn ServerHost,event:&mut PlayerLoggedInEvent<'_>) {
-        let name=event.name.to_string();
-        if !valid_name(&name){return;}
         if let Ok(mut states)=STATES.lock(){states.remove(&event.player);}
-        if let Some(mut s)=state_for(host,event.player){modifiers(host,&s,!s.mask);grayscale(host,&s);s.applied=s.mask;persist(host,event.player,&s);if let Ok(mut states)=STATES.lock(){states.insert(event.player,s);}}
-        let _=run(host,format!("execute unless items entity {name} hotbar.* disabilities:controller unless items entity {name} inventory.* disabilities:controller unless items entity {name} weapon.offhand disabilities:controller run give {name} disabilities:controller"));
+        if let Some(mut s)=state_for(host,event.player){modifiers(host,event.player,&s,!s.mask);grayscale(host,event.player,&s);s.applied=s.mask;persist(host,event.player,&s);if let Ok(mut states)=STATES.lock(){states.insert(event.player,s);}}
+        if let Some(p) = host.player(event.player)
+            && p.inventory_slots(host).is_some_and(|slots| slots.iter().all(|(_, v)| v.item().id(host) != "disabilities:controller"))
+        {
+            let _ = p.entity().run_command(host, "give @s disabilities:controller", mod_api::PermissionLevel::Gamemasters);
+        }
     }
     fn server_tick(&self,host:&mut dyn ServerHost,event:&mut ServerTickEvent<'_>){
         if !matches!(event.phase,mod_api::ServerTickPhase::ServerTickEnd{..}){return;}
@@ -931,6 +927,7 @@ impl Hooks for Mod {
     }
     fn server_started(&self,host:&mut dyn ServerHost,_:&mut mod_api::ServerStartedEvent){
         STATES.lock().unwrap().clear();
+        LARGE_HITS.lock().unwrap().clear();
         run::load(host);
     }
     fn server_stopping(&self,host:&mut dyn ServerHost,_:&mut mod_api::ServerStoppingEvent){
@@ -988,10 +985,23 @@ impl Hooks for Mod {
         if snapshot(event.player).is_some_and(|s|s.has(5)){say(host,event.player,"Chat disabled by the active challenge.");return Flow::Cancel;}
         Flow::Continue
     }
+    fn living_damage_post(&self, _: &mut dyn mod_api::LevelRandomHost, event: &mut mod_api::LivingDamagePostEvent<'_>) {
+        if event.kind == "minecraft:player" && event.container.health_damage() > 4.0
+            && STATES.lock().unwrap().values().any(|s| s.network_id == Some(event.entity)
+                && s.has(6) && s.episode == 0 && s.episode_guard == 0)
+        {
+            let mut hits = LARGE_HITS.lock().unwrap();
+            let count = hits.entry(event.entity).or_default();
+            *count = count.saturating_add(1);
+        }
+    }
     fn living_entity_use_item_finish(&self,host:HostSide<'_>,event:&mut LivingEntityUseItemFinishEvent<'_>){
         let HostSide::Server(host)=host else{return;};
-        if event.entity.is_some(){return;}
-        let Some(p)=host.players().acting_player() else{return;};
+        let player = match event.entity {
+            Some(id) => host.players().server_players().into_iter().find(|p| p.entity().id() as i32 == id),
+            None => host.players().acting_player(),
+        };
+        let Some(p) = player else {return};
         let Some(s)=snapshot(p.uuid()) else{return;};
         let item=event.stack.item().id(host);
         if s.has(3){let amount=sugar_damage(item.as_ref());if amount>0{let _=p.entity().hurt(host,"disabilities:diabetes",amount as f32,None,None);}}
@@ -999,10 +1009,11 @@ impl Hooks for Mod {
     }
     fn player_logged_out(&self,host:&mut dyn ServerHost,event:&mut PlayerLoggedOutEvent<'_>){
         let saved=STATES.lock().ok().and_then(|mut states|states.remove(&event.player));
+        if let Some(id)=saved.as_ref().and_then(|s|s.network_id){LARGE_HITS.lock().unwrap().remove(&id);}
         if let Some(s)=saved{persist(host,event.player,&s);}
     }
     fn player_respawned(&self,host:&mut dyn ServerHost,event:&mut PlayerRespawnedEvent<'_>){
-        if let Some(mut s)=state_for(host,event.player){modifiers(host,&s,!s.mask);grayscale(host,&s);s.applied=s.mask;s.episode=0;s.sleep_episode=0;s.episode_guard=100;s.last_health=None;s.cake_baseline=None;persist(host,event.player,&s);if let Ok(mut states)=STATES.lock(){states.insert(event.player,s);}}
+        if let Some(mut s)=state_for(host,event.player){modifiers(host,event.player,&s,!s.mask);grayscale(host,event.player,&s);s.applied=s.mask;s.episode=0;s.sleep_episode=0;s.episode_guard=100;s.network_id=host.player(event.player).map(|p|p.entity().id() as i32);s.cake_baseline=None;persist(host,event.player,&s);if let Ok(mut states)=STATES.lock(){states.insert(event.player,s);}}
     }
     fn can_player_sleep(&self,_host:&mut dyn ServerHost,event:&mut CanPlayerSleepEvent<'_>){
         if snapshot(event.player).is_some_and(|s|s.has(19)){*event.problem=Some("other_problem".into());}
@@ -1063,6 +1074,9 @@ impl Hooks for Mod {
         }
         if hide != 0 || reveal != 0 {
             host.update_hidden_inventory_slots(hide, reveal);
+        }
+        if changed & 1 != 0 {
+            host.set_blindness_sprint_allowed(mask & 1 != 0);
         }
         if changed & (1 << 27) != 0 {
             host.set_drop_input_blocked(mask & (1 << 27) != 0);
@@ -1136,7 +1150,7 @@ impl Hooks for Mod {
         }
         let fx=client_fx();
         if s.episode>0||fx.sleep>0{
-            event.forward=0.0;event.strafe=0.0;event.jump=false;event.sprint=false;
+            event.forward=0.0;event.strafe=0.0;event.jump &= fx.sleep==0;event.sneak=false;event.sprint=false;
             event.forward_key=false;event.backward_key=false;event.left_key=false;event.right_key=false;
         }else if s.has(15){
             if fx.impulse==2{event.jump=true;}

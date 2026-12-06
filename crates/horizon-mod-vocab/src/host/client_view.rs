@@ -141,6 +141,9 @@ pub trait ClientViewClientHost {
     /// Prevent local drop inputs, including throwing a stack outside a menu.
     #[access(WorldOnly)]
     fn set_drop_input_blocked(&mut self, blocked: bool);
+    /// Allow the local player's normal sprint input while the blindness effect is active.
+    #[access(WorldOnly)]
+    fn set_blindness_sprint_allowed(&mut self, allowed: bool);
     /// Draw in-game text with obfuscated glyphs. Settings and chat input stay readable.
     #[access(WorldOnly)]
     fn set_game_text_obfuscated(&mut self, enabled: bool);

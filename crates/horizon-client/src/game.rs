@@ -1980,6 +1980,7 @@ struct Game<'a> {
     crosshair_offset: [f32; 2],
     hidden_inventory_slots: u64,
     drop_input_blocked: bool,
+    blindness_sprint_allowed: bool,
     game_text_obfuscated: bool,
     client_targeting: std::cell::Cell<mod_api::ClientTargeting>,
     /// The part of a right click a guest's packet asks for (game/network/lan_actions/interaction.rs).
@@ -2678,7 +2679,7 @@ impl Game<'_> {
             return;
         };
         player.nudge = nudge;
-        player.mobility_restricted = blind;
+        player.mobility_restricted = blind && !self.blindness_sprint_allowed;
         player.yaw = self.yaw;
         player.pitch = self.pitch;
         player.auto_jump_enabled = self.settings.auto_jump;
@@ -11454,6 +11455,7 @@ impl<'a> Game<'a> {
             crosshair_offset: [0.0; 2],
             hidden_inventory_slots: 0,
             drop_input_blocked: false,
+            blindness_sprint_allowed: false,
             game_text_obfuscated: false,
             client_targeting: Default::default(),
             guest_use: None,

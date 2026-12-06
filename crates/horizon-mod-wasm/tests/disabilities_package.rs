@@ -10,6 +10,31 @@ use horizon_mod_package::manifest::Package;
 use horizon_mod_wasm::{WasmPackage, load};
 use mod_api::*;
 
+#[derive(Default)]
+struct TestWorld {
+    files: bulk_files::World,
+    players: testing::FakePlayers,
+    commands: testing::FakeCommands,
+}
+
+impl Host for TestWorld {}
+mod_api::impl_host_areas!(TestWorld);
+impl ServerHost for TestWorld {}
+mod_api::impl_server_host_areas!(TestWorld, except(config, services));
+impl mod_api::prelude::ConfigServerHost for TestWorld {
+    fn world_data_files(&self) -> &dyn ConfigFiles {
+        &self.files.world
+    }
+}
+impl mod_api::prelude::ServicesServerHost for TestWorld {
+    fn players(&self) -> &dyn Players {
+        &self.players
+    }
+    fn commands(&mut self) -> &mut dyn Commands {
+        &mut self.commands
+    }
+}
+
 #[test]
 #[ignore = "the Disabilities workflow supplies the packaged mod and its matching Rust std"]
 fn packaged_disabilities_commands_change_the_saved_world_clock() {
@@ -35,7 +60,7 @@ fn packaged_disabilities_commands_change_the_saved_world_clock() {
         mod_api::testing::with_mods(loaded.mods.into(), || {
             mod_api::__private::mark_game_thread();
             let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
-            let mut world = bulk_files::World::default();
+            let mut world = TestWorld::default();
             let mut commands = Vec::new();
             dispatch_register_commands(&mut world, &mut commands);
             for root in ["disability", "dis"] {
@@ -46,7 +71,7 @@ fn packaged_disabilities_commands_change_the_saved_world_clock() {
                 );
             }
             let source = CommandSource::Console {
-                permission: PermissionLevel::All,
+                permission: PermissionLevel::Gamemasters,
             };
             let path = ConfigPath::new("run.json").unwrap();
             for (words, args, enabled, generation) in [
@@ -72,7 +97,7 @@ fn packaged_disabilities_commands_change_the_saved_world_clock() {
                 dispatch_run_mod_command(&mut world, &source, &cmd, &mut ran);
                 assert!(ran);
                 let saved: serde_json::Value =
-                    serde_json::from_slice(&world.world.read(&path).unwrap()).unwrap();
+                    serde_json::from_slice(&world.files.world.read(&path).unwrap()).unwrap();
                 assert_eq!(saved["enabled"], enabled);
                 assert_eq!(saved["interval"], 60);
                 assert_eq!(saved["remaining"], 60);
