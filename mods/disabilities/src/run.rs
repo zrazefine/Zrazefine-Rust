@@ -15,19 +15,33 @@ pub struct Clock {
 
 impl Default for Clock {
     fn default() -> Self {
-        Self { enabled: true, interval: INTERVAL, remaining: INTERVAL, generation: 0 }
+        Self {
+            enabled: true,
+            interval: INTERVAL,
+            remaining: INTERVAL,
+            generation: 0,
+        }
     }
 }
 
 impl Clock {
     pub fn from_player(s: &State) -> Self {
-        Self {enabled: s.timer, interval: s.interval, remaining: s.remaining, generation: s.generation}
+        Self {
+            enabled: s.timer,
+            interval: s.interval,
+            remaining: s.remaining,
+            generation: s.generation,
+        }
     }
 
     pub fn tick(&mut self, occupied: bool) -> bool {
-        if !occupied || !self.enabled { return false; }
+        if !occupied || !self.enabled {
+            return false;
+        }
         self.remaining = self.remaining.saturating_sub(1);
-        if self.remaining != 0 { return false; }
+        if self.remaining != 0 {
+            return false;
+        }
         self.remaining = self.interval;
         true
     }
@@ -44,7 +58,9 @@ impl Clock {
     }
 
     pub fn set_minutes(&mut self, minutes: f64) -> bool {
-        if !(0.05..=720.0).contains(&minutes) { return false; }
+        if !(0.05..=720.0).contains(&minutes) {
+            return false;
+        }
         self.interval = (minutes * 1200.0).round() as u32;
         self.remaining = self.interval;
         self.enabled = true;
@@ -56,7 +72,10 @@ pub static CLOCK: Mutex<Option<Clock>> = Mutex::new(None);
 
 pub fn load(host: &dyn ServerHost) {
     let path = ConfigPath::new("run.json").unwrap();
-    let saved = host.world_data_files().read(&path).ok()
+    let saved = host
+        .world_data_files()
+        .read(&path)
+        .ok()
         .and_then(|bytes| serde_json::from_slice::<Clock>(&bytes).ok())
         .filter(|c| (60..=MAX_INTERVAL).contains(&c.interval) && c.remaining <= c.interval);
     *CLOCK.lock().unwrap() = saved;

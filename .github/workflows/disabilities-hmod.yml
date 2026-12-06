@@ -9,7 +9,7 @@ concurrency:
 jobs:
   hmod:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,6 +50,14 @@ jobs:
               assert wasm.startswith(bytes([0,97,115,109]))
               assert hashlib.sha512(wasm).hexdigest() == m["wasm"]["sha512"]
           PY
+      - name: Run packaged mod and exercise its operator commands
+        env:
+          DISABILITIES_HMOD: ${{ github.workspace }}/mods/disabilities/target/horizon-mod/disabilities.hmod
+          HORIZON_WASM_STD: ${{ runner.temp }}/disabilities-std.wasm
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: |
+          target/debug/cargo-horizon-mod wasm-std "$HORIZON_WASM_STD"
+          cargo test -p horizon-mod-wasm --test disabilities_package -- --ignored
       - name: Package optional grayscale shader
         run: |
           python3 - <<'PY'

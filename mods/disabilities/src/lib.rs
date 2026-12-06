@@ -5,14 +5,13 @@ use mod_api::{
     ServerHost, ServerTickEvent, Text, UseItemEvent, LivingEntityUseItemFinishEvent,
     AttachmentCodec, AttachmentType, Compound, Holder, Tag,
     ClientHost, ClientTickPostEvent, RenderGuiPostEvent, CameraShakeEvent,
-    ClientChatReceivedEvent, PlayLevelSoundAtPositionEvent, PlayLevelSoundAtEntityEvent,
     CanPlayerSleepEvent, PlayerSwapHandsEvent, ItemTossEvent, RenderArmEvent,
     RenderPlayerPreEvent, RenderLivingPreEvent, HumanoidPart, MovementInputEvent,
     PlayerLoggedOutEvent, PlayerRespawnedEvent, LivingRef, ActiveEffect, PlayerRef, StatType,
     AttributeModifier, AttributeOperation, ModifierLifetime,
     Identifier, ModelRef, ModelInstance, ModelBakingCompletedEvent, StandaloneModelsEvent,
-    RenderLevelStage, RenderLevelStageEvent, GuiLayerPostEvent, GuiRenderPostEvent,
-    ScreenRenderPostEvent, ScreenMouseButtonPressedPreEvent, ItemTooltipEvent, SoundPlay, SoundSource, ModelPart, EffectCategory,
+    RenderLevelStage, RenderLevelStageEvent,
+    ScreenRenderPostEvent, SoundPlay, SoundSource, ModelPart, EffectCategory,
 
 };
 mod commands;
@@ -103,6 +102,7 @@ struct State {
     sleep_episode: u32,
     hidden_slots: u64,
     hidden_epoch: u32,
+    shuffled_slots: u64,
     hidden_items: Vec<Option<String>>,
     excluded: u32,
 }
@@ -115,7 +115,7 @@ impl State {
             task_cooldown:300,task_grace:0,task_violated:0,task_punishing:false,task_penalty_ticks:0,task_block:String::new(),
             last_health:None,episode_guard:0,asthma_damage_ticks:0,cake_baseline:None,vertigo_ticks:0,vertigo_dir:1,
             was_crouching: false, was_grounded: true, episode: 0, sleep_episode: 0,
-            hidden_slots:0,hidden_epoch:0,hidden_items:vec![None;36],excluded: 0 }
+            hidden_slots:0,hidden_epoch:0,shuffled_slots:0,hidden_items:vec![None;36],excluded: 0 }
     }
     fn has(&self, n: usize) -> bool { self.mask & (1u32 << n) != 0 }
     fn toggle(&mut self, n: usize) {
@@ -264,6 +264,7 @@ static SAVE:AttachmentType<State>=AttachmentType{
             ("sleep_episode".into(),Tag::Int(s.sleep_episode as i32)),
             ("elapsed".into(),Tag::Int((s.elapsed%2_000_000_000) as i32)),
             ("hidden_slots".into(),Tag::Long(s.hidden_slots as i64)),
+            ("shuffled_slots".into(), Tag::Long(s.shuffled_slots as i64)),
             ("hidden_epoch".into(),Tag::Int(s.hidden_epoch as i32))
         ].into()),
         decode:|data| {
@@ -300,6 +301,7 @@ static SAVE:AttachmentType<State>=AttachmentType{
             if let Some(Tag::Long(n))=data.get(&"rng".into()){s.rng=(*n as u64).max(1);}
             s.elapsed=saved_number(data,"elapsed",0).max(0) as u32;
             s.hidden_slots=match data.get(&"hidden_slots".into()){Some(Tag::Long(n))=>*n as u64&((1u64<<36)-1),_=>0};
+            if let Some(Tag::Long(slots))=data.get(&"shuffled_slots".into()){s.shuffled_slots=*slots as u64;}
             s.hidden_epoch=saved_number(data,"hidden_epoch",0) as u32;
             Ok(s)
         },
@@ -314,7 +316,6 @@ static CLIENT_TICKS:std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::n
 static HUD_TOGGLED:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
 static HAD_TREMOR:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
 const PHANTOM_SOUNDS:[&str;9]=["minecraft:block.grass.step","minecraft:block.stone.step","minecraft:block.wood.step","minecraft:block.gravel.step","minecraft:entity.zombie.ambient","minecraft:entity.skeleton.ambient","minecraft:entity.spider.ambient","minecraft:entity.enderman.ambient","minecraft:entity.creeper.primed"];
-static DEAF_MUFFLE:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
 static CLIENT_FX:LazyLock<Mutex<ClientFx>>=LazyLock::new(||Mutex::new(ClientFx::new()));
 static STEVE_MODEL:Mutex<Option<ModelPart>>=Mutex::new(None);
 fn client_fx()->ClientFx{CLIENT_FX.lock().map(|f|*f).unwrap_or_else(|_|ClientFx::new())}
@@ -392,7 +393,7 @@ fn random_word(host:&dyn ClientHost,fx:&mut ClientFx)->Option<String>{
     Some(first.to_uppercase().collect::<String>()+chars.as_str())
 }
 fn client()->Option<State>{CLIENT.lock().ok()?.clone()}
-fn client_has(n:usize)->bool{client().is_some_and(|s|s.has(n))}
+fn client_has(n:usize)->bool{CLIENT.lock().is_ok_and(|s|s.as_ref().is_some_and(|s|s.has(n)))}
 static STATES: LazyLock<Mutex<BTreeMap<u128, State>>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
 fn snapshot(id: u128) -> Option<State> { STATES.lock().ok()?.get(&id).cloned() }
 fn valid_name(s: &str) -> bool {
@@ -674,6 +675,7 @@ fn shuffle_inventory(host:&mut dyn ServerHost,p:PlayerRef,s:&mut State){
         if p.set_inventory_slot(host,b,sa.clone()).is_err(){let _=p.set_inventory_slot(host,a,sa);}
         else{
             s.hidden_epoch=s.hidden_epoch.wrapping_add(1);
+            s.shuffled_slots=(1u64<<a)|(1u64<<b);
             for (slot,value) in [(a,sb),(b,sa)]{
                 s.hidden_items[slot as usize]=value.as_ref().map(|v|v.item().id(host));
                 if value.is_some(){s.hidden_slots|=1u64<<slot;}else{s.hidden_slots&=!(1u64<<slot);}
@@ -691,37 +693,20 @@ fn prune_hidden(host:&dyn ServerHost,p:PlayerRef,s:&mut State){
         if i==selected||current.is_none()||current!=s.hidden_items[i]{s.hidden_slots&=!(1u64<<i);s.hidden_items[i]=None;}
     }
 }
-static REVEALED:Mutex<(u32,u64)>=Mutex::new((0,0));
-static FULL_GUI_HEIGHT:std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::new(0);
-fn hidden_client(s:&State)->u64{
-    if !s.has(13){return 0;}
-    let Ok(mut r)=REVEALED.lock()else{return s.hidden_slots;};
-    if r.0!=s.hidden_epoch{*r=(s.hidden_epoch,0);}
-    s.hidden_slots&!r.1
-}
-fn reveal_client(s:&State,slot:usize){
-    if slot>=36{return;}
-    if let Ok(mut r)=REVEALED.lock(){
-        if r.0!=s.hidden_epoch{*r=(s.hidden_epoch,0);}
-        r.1|=1u64<<slot;
-    }
-}
-// The supported vanilla screen mapping is independent of panel size or mobile GUI scale.
-fn player_slot(menu:Option<&str>,total:usize,index:usize)->Option<usize>{
-    if menu.is_none()||menu==Some("inventory"){
-        return match index{9..=35=>Some(index),36..=44=>Some(index-36),_=>None};
-    }
-    // All supported container menus append the 27 storage slots then nine hotbar slots.
-    let offset=total.checked_sub(36)?;
-    let index=index.checked_sub(offset)?;
-    match index{0..=26=>Some(index+9),27..=35=>Some(index-27),_=>None}
-}
-fn inventory_boxes(host:&dyn ClientHost,kind:Option<&str>)->Vec<(usize,[f32;4])>{
-    let Some(p)=host.local_player()else{return vec![];};
-    let Some(menu)=p.container_menu(host)else{return vec![];};
-    let Some(boxes)=menu.slot_boxes(host)else{return vec![];};
-    let total=boxes.len();
-    boxes.into_iter().enumerate().filter_map(|(i,b)|Some((player_slot(kind,total,i)?,b?))).collect()
+const INVENTORY_MASK: u64 = (1 << 36) - 1;
+
+/// Keep local discoveries through repeated server snapshots. A second shuffle of the
+/// same slot can conceal it again even if its bit stayed set on the server.
+fn inventory_changes(previous: Option<&State>, current: Option<&State>) -> (u64, u64) {
+    let old = previous.filter(|s| s.has(13));
+    let new = current.filter(|s| s.has(13));
+    let before = old.map_or(0, |s| s.hidden_slots);
+    let after = new.map_or(0, |s| s.hidden_slots);
+    let reshuffled = match (old, new) {
+        (Some(a), Some(b)) if a.hidden_epoch != b.hidden_epoch => b.shuffled_slots,
+        _ => 0,
+    };
+    (after & (!before | reshuffled) & INVENTORY_MASK, before & !after & INVENTORY_MASK)
 }
 // Match the luminance of the scene post-effect for this mod's own HUD text.
 fn hud_color(argb:u32,gray:bool)->u32{
@@ -744,7 +729,7 @@ fn tick_player(host:&mut dyn ServerHost,id:u128,clock:run::Clock,due:bool){
     if !valid_name(&s.name){return;}
     clock.copy_to(&mut s);
     s.elapsed=s.elapsed.wrapping_add(1);
-    let start_hidden=s.hidden_slots;
+    let start_hidden=(s.hidden_slots,s.hidden_epoch);
     let old_episode=s.episode>0;
     let granted=if due{s.grant()}else{None};
     if let Some(n)=granted{if !s.has(29){say(host,id,format!("+ {}",s.title(n)));}}
@@ -854,7 +839,7 @@ fn tick_player(host:&mut dyn ServerHost,id:u128,clock:run::Clock,due:bool){
     let previous=if t%100==0{!s.mask}else{old};
     modifiers(host,&s,previous);
     if (s.mask^old)&(1<<1)!=0{grayscale(host,&s);}
-    let sync=t%20==0||granted.is_some()||start_hidden!=s.hidden_slots||old_episode!= (s.episode>0);
+    let sync=t%20==0||granted.is_some()||start_hidden!=(s.hidden_slots,s.hidden_epoch)||old_episode!= (s.episode>0);
     if sync{persist(host,id,&s);}
     let menu_open=sync&&s.window.is_some();
     if let Ok(mut states)=STATES.lock(){states.insert(id,s);}
@@ -960,6 +945,13 @@ impl Hooks for Mod {
     fn run_mod_command(&self,host:&mut dyn ServerHost,event:&mut mod_api::RunModCommandEvent<'_>)->Flow{
         commands::execute(host,event)
     }
+    fn menu_closed(&self, _: &mut dyn ServerHost, event: &mut mod_api::MenuClosedEvent) {
+        if let Some(state) = STATES.lock().unwrap().get_mut(&event.uuid)
+            && state.window == Some(event.window)
+        {
+            state.window = None;
+        }
+    }
     fn menu_clicked(&self,host:&mut dyn ServerHost,event:&mut MenuClickedEvent){
         if event.slot<0 || event.slot>=MENU_SLOTS as i32{return;}
         let Some(s)=snapshot(event.uuid) else{return;};
@@ -1057,14 +1049,33 @@ impl Hooks for Mod {
         }else{None};
         if state.is_none(){HUD_TOGGLED.store(false,std::sync::atomic::Ordering::Relaxed);}
         while host.consume_click("disabilities","toggle_list"){HUD_TOGGLED.fetch_xor(true,std::sync::atomic::Ordering::Relaxed);}
-        if let Some(s)=state.as_ref(){
-            if let Some(slot)=host.local_player().and_then(|p|p.selected_slot(host)){reveal_client(s,slot);}
-        }else if let Ok(mut r)=REVEALED.lock(){*r=(0,0);}
-        // Refresh the mixer-wide mute: this also covers UI, already-playing sounds and music.
-        let deaf=state.as_ref().is_some_and(|s|s.has(2));
-        let was_deaf=DEAF_MUFFLE.swap(deaf,std::sync::atomic::Ordering::Relaxed);
-        if deaf{let _=host.muffle_sounds(1.0,0.0,40,&PHANTOM_SOUNDS);}
-        else if was_deaf{let _=host.muffle_sounds(0.0,0.0,0,&[]);}
+        let (hide, mut reveal, changed) = {
+            let previous = CLIENT.lock().unwrap();
+            let (hide, reveal) = inventory_changes(previous.as_ref(), state.as_ref());
+            let changed = previous.as_ref().map_or(0, |s| s.mask) ^ state.as_ref().map_or(0, |s| s.mask);
+            (hide, reveal, changed)
+        };
+        let mask = state.as_ref().map_or(0, |s| s.mask);
+        if state.as_ref().is_some_and(|s| s.hidden_slots != 0)
+            && let Some(slot) = host.local_player().and_then(|p| p.selected_slot(host)).filter(|&i| i < 9)
+        {
+            reveal |= 1 << slot;
+        }
+        if hide != 0 || reveal != 0 {
+            host.update_hidden_inventory_slots(hide, reveal);
+        }
+        if changed & (1 << 27) != 0 {
+            host.set_drop_input_blocked(mask & (1 << 27) != 0);
+        }
+        if changed & (1 << 11) != 0 {
+            host.set_game_text_obfuscated(mask & (1 << 11) != 0);
+        }
+        if changed & (1 << 2) != 0 {
+            let muted = if mask & (1 << 2) == 0 { 0 } else {
+                ((1 << SoundSource::ALL.len()) - 1) & !(1 << SoundSource::Voice.index())
+            };
+            host.set_muted_sound_sources(muted);
+        }
         let mut rotation=[0.0;2];
         let mut word=None;
         let mut action=None;
@@ -1113,21 +1124,6 @@ impl Hooks for Mod {
         let apparition=state.as_ref().is_some_and(|s|s.has(4));
         if let Ok(mut a)=APPARITION.lock(){a.update(host,apparition);}
         if let Ok(mut value)=CLIENT.lock(){*value=state;}
-    }
-    fn play_level_sound_at_position(&self,host:HostSide<'_>,_:&mut PlayLevelSoundAtPositionEvent<'_>)->Flow{
-        if matches!(host,HostSide::Client(_))&&client_has(2){Flow::Cancel}else{Flow::Continue}
-    }
-    fn play_level_sound_at_entity(&self,host:HostSide<'_>,_:&mut PlayLevelSoundAtEntityEvent<'_>)->Flow{
-        if matches!(host,HostSide::Client(_))&&client_has(2){Flow::Cancel}else{Flow::Continue}
-    }
-    fn item_tooltip(&self,host:&dyn ClientHost,event:&mut ItemTooltipEvent<'_>){
-        if client_has(11)&&event.stack.item().id(host)!="disabilities:controller"{
-            for (line,_) in event.lines.iter_mut(){line.style.obfuscated=Some(true);}
-        }
-    }
-    fn client_chat_received(&self,_host:&mut dyn ClientHost,event:&mut ClientChatReceivedEvent<'_>)->Flow{
-        if !event.system && client_has(11){event.message.style.obfuscated=Some(true);}
-        Flow::Continue
     }
     fn movement_input(&self,_host:&dyn ClientHost,event:&mut MovementInputEvent){
         let Some(s)=client()else{return;};
@@ -1236,48 +1232,8 @@ impl Hooks for Mod {
     }
     fn screen_render_post(&self,host:&dyn ClientHost,event:&mut ScreenRenderPostEvent<'_>){
         let Some(s)=client()else{return;};
-        let mask=hidden_client(&s);
-        if event.screen.id!="inventory"{return;}
-        if mask!=0{
-        for (i,[x,y,w,h]) in inventory_boxes(host,event.screen.menu){
-            if mask&(1u64<<i)!=0{
-                // Paint the empty interior only, leaving the slot frame and layout intact.
-                event.draw.fill([x,y,w,h],0xff8b8b8b);
-            }
-        }
-        }
-        draw_list(host,event.draw,&s,Some(event.screen.mouse));
-    }
-    fn screen_mouse_button_pressed_pre(&self,host:&dyn ClientHost,event:&mut ScreenMouseButtonPressedPreEvent<'_>)->Flow{
-        let Some(s)=client()else{return Flow::Continue;};
-        if !s.has(13)||event.screen.id!="inventory"{return Flow::Continue;}
-        let [mx,my]=event.screen.mouse;
-        for (i,[x,y,w,h]) in inventory_boxes(host,event.screen.menu){
-            if mx>=x&&mx<x+w&&my>=y&&my<y+h{reveal_client(&s,i);break;}
-        }
-        // The real click still goes to Minecraft; only its client-side hiding mask is changed.
-        Flow::Continue
-    }
-    fn gui_render_post(&self,_host:&dyn ClientHost,event:&mut GuiRenderPostEvent<'_>){
-        let [_,h]=event.batch.size();
-        FULL_GUI_HEIGHT.store(h.to_bits(),std::sync::atomic::Ordering::Relaxed);
-    }
-    fn gui_layer_post(&self,_host:&dyn ClientHost,event:&mut GuiLayerPostEvent<'_>){
-        if event.layer!="minecraft:hotbar"{return;}
-        let Some(s)=client()else{return;};
-        let mask=hidden_client(&s);
-        if mask&511==0{return;}
-        let [w,h]=event.draw.size();
-        let full=f32::from_bits(FULL_GUI_HEIGHT.load(std::sync::atomic::Ordering::Relaxed));
-        let full=if full>=h&&full-h<=66.0{full}else{h};
-        let zoom=(1.0+(full-h)/22.0).clamp(1.0,4.0);
-        let x=(w/zoom/2.0).floor()-91.0;
-        let y=(full/zoom).floor()-22.0;
-        for i in 0..9{
-            if mask&(1<<i)==0{continue;}
-            let dx=3.0+20.0*i as f32;
-            // Sample the vanilla empty slot texture, scaled to the current mobile hotbar.
-            let _=event.draw.sprite("hud/hotbar",[dx,3.0,16.0,16.0],[(x+dx)*zoom,(y+3.0)*zoom,16.0*zoom,16.0*zoom],None);
+        if event.screen.id == "inventory" {
+            draw_list(host,event.draw,&s,Some(event.screen.mouse));
         }
     }
     fn render_gui_post(&self,host:&dyn ClientHost,event:&mut RenderGuiPostEvent<'_>){
@@ -1383,11 +1339,18 @@ mod tests {
         assert_eq!(s.task_tick(4),3);assert_eq!(s.task_violated,60);
         assert!((1200..3600).contains(&s.task_cooldown));
     }
-    #[test] fn inventory_mapping(){
-        assert_eq!(player_slot(None,46,9),Some(9));
-        assert_eq!(player_slot(None,46,36),Some(0));
-        assert_eq!(player_slot(Some("minecraft:generic_9x3"),63,27),Some(9));
-        assert_eq!(player_slot(Some("minecraft:generic_9x3"),63,54),Some(0));
-        assert_eq!(player_slot(Some("minecraft:generic_9x3"),63,2),None);
+    #[test]
+    fn discoveries_survive_unrelated_shuffles() {
+        let mut state = State::new("Tester".into(), 1);
+        state.toggle(13);
+        state.hidden_slots = (1 << 3) | (1 << 34);
+        assert_eq!(inventory_changes(None, Some(&state)), (state.hidden_slots, 0));
+        assert_eq!(inventory_changes(Some(&state), Some(&state)), (0, 0));
+        let mut next = state.clone();
+        next.hidden_epoch += 1;
+        next.shuffled_slots = (1 << 3) | (1 << 5);
+        next.hidden_slots |= 1 << 5;
+        assert_eq!(inventory_changes(Some(&state), Some(&next)), ((1 << 3) | (1 << 5), 0));
+        assert_eq!(inventory_changes(Some(&next), None), (0, next.hidden_slots));
     }
 }
