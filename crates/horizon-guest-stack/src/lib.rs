@@ -137,7 +137,8 @@ fn prepare() -> std::io::Result<()> {
 pub fn check_current() -> Result<(), &'static str> {
     // 32-bit Android runs wasm on Pulley, whose frames are on the heap (`GUEST_STACK_BYTES`): a
     // thread needs no guest reservation of its own there.
-    if cfg!(all(target_os = "android", target_pointer_width = "32")) {
+    // iOS also forces Pulley: guest frames are allocated separately from the native thread stack.
+    if cfg!(any(all(target_os = "android", target_pointer_width = "32"), target_os = "ios")) {
         return Ok(());
     }
     thread_local! {

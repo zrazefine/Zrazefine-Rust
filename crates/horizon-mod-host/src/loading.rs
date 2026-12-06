@@ -1,5 +1,5 @@
-//! Installed native code loading. Starling runs no WebAssembly mods (2026-11-20, as Sunrise): a
-//! package with wasm code is left out, and the Mods page says why (`code_runtime`).
+//! Installed code loading. The experimental iOS build restores the sandboxed WASM runtime;
+//! other Starling targets keep their existing native-only policy.
 use mod_api::__private::game::Fields;
 /// The packages left out because their code is WebAssembly, by id (`load_code`).
 static WASM_REFUSED: std::sync::OnceLock<std::collections::BTreeSet<String>> =
@@ -76,6 +76,15 @@ pub fn load_code(
         mods.len(),
         "loaded code has checked manifests"
     );
+    #[cfg(target_os = "ios")]
+    let mut loaded_wasm = horizon_mod_wasm::load_installed(
+        launch,
+        horizon_client::logging::player_dir_override().unwrap_or(launch.context.home.as_path()),
+    );
+    #[cfg(target_os = "ios")]
+    let mods: Vec<_> = mods.into_iter().chain(std::mem::take(&mut loaded_wasm.mods)).collect();
+    #[cfg(target_os = "ios")]
+    let code_manifests: Vec<_> = code_manifests.into_iter().chain(loaded_wasm.manifests.iter()).collect();
     let side = launch.installation_side();
     let declared: Vec<_> = code_manifests
         .iter()
@@ -106,11 +115,11 @@ pub fn load_code(
     let wasm: std::collections::BTreeSet<String> = content
         .iter()
         .map(|source| &source.package.manifest)
-        .filter(|manifest| manifest.wasm.is_some() && manifest.native.is_none())
+        .filter(|manifest| manifest.wasm.is_some() && manifest.native.is_none() && !code_ids.contains(manifest.id.as_str()))
         .map(|manifest| manifest.id.clone())
         .collect();
     for id in &wasm {
-        log::warn!("Horizon: {id} is a WebAssembly mod, which Starling no longer runs; left out");
+        log::warn!("Horizon: {id} is a WebAssembly mod that was not loaded; left out");
     }
     let _ = WASM_REFUSED.set(wasm);
     let manifests: Vec<_> = code_manifests
@@ -188,6 +197,7 @@ pub fn load_code(
 
 /// The code runtime's services for `entry::start`: no WebAssembly runtime to start, and the Mods
 /// page's reason for a package `load_code` left out for its wasm code.
+#[cfg(not(target_os = "ios"))]
 pub fn code_runtime() -> horizon_client::entry::CodeRuntime {
     horizon_client::entry::CodeRuntime {
         initialize: |_| {},
@@ -205,6 +215,21 @@ pub fn code_runtime() -> horizon_client::entry::CodeRuntime {
     }
 }
 
+#[cfg(target_os = "ios")]
+pub fn code_runtime() -> horizon_client::entry::CodeRuntime {
+    horizon_client::entry::CodeRuntime {
+        initialize: horizon_mod_wasm::initialize,
+        refusal: |id| horizon_mod_wasm::refusal(id).map(|why| why.to_string()).or_else(|| {
+            wasm_refused(id).then(|| "WebAssembly mod could not be loaded".to_owned())
+        }),
+        startup_refused: wasm_refused,
+    }
+}
+
 fn wasm_refused(id: &str) -> bool {
+    #[cfg(target_os = "ios")]
+    if horizon_mod_wasm::refused().iter().any(|(owner, _)| owner == id) {
+        return true;
+    }
     WASM_REFUSED.get().is_some_and(|ids| ids.contains(id))
 }

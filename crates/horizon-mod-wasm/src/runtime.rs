@@ -180,10 +180,22 @@ pub(crate) fn test_engine() -> Engine {
     Engine::new(without_threads(&mut wasmtime::Config::new())).unwrap()
 }
 
+/// A non-JIT target: compiled guest instructions are interpreted, not executed as ARM code.
+#[cfg(any(target_os = "ios", test))]
+fn configure_pulley(config: &mut wasmtime::Config) {
+    config.target("pulley64").expect("the pulley64 interpreter is built in");
+    config.signals_based_traps(false);
+    config.memory_reservation(64 << 20);
+    config.memory_guard_size(0);
+    config.memory_init_cow(false);
+}
+
 /// The settings of the engine mods run on, without its epoch ticker.
 pub(crate) fn engine_config() -> wasmtime::Config {
     let mut config = wasmtime::Config::new();
     without_threads(&mut config);
+    #[cfg(target_os = "ios")]
+    configure_pulley(&mut config);
     config.epoch_interruption(ENGINE_CONFIG.1);
     config.max_wasm_stack(horizon_guest_stack::GUEST_STACK_BYTES);
     // Wasmtime validates this bound even for synchronous engines. No async
@@ -1335,4 +1347,19 @@ impl WasmMod {
         crate::copy_probe::record(false, output.len());
         Ok(())
     }
+}
+
+#[cfg(all(test, target_pointer_width = "64", target_endian = "little"))]
+#[test]
+fn ios_pulley_executes_wasm_without_native_jit() {
+    let mut config = wasmtime::Config::new();
+    without_threads(&mut config);
+    configure_pulley(&mut config);
+    let engine = wasmtime::Engine::new(&config).unwrap();
+    let bytes = wat::parse_str("(module (func (export \"answer\") (result i32) i32.const 42))").unwrap();
+    let module = wasmtime::Module::new(&engine, bytes).unwrap();
+    let mut store = wasmtime::Store::new(&engine, ());
+    let instance = wasmtime::Instance::new(&mut store, &module, &[]).unwrap();
+    let answer = instance.get_typed_func::<(), i32>(&mut store, "answer").unwrap();
+    assert_eq!(answer.call(&mut store, ()).unwrap(), 42);
 }

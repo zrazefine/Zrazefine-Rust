@@ -1,0 +1,5 @@
+# Experimental iOS hmod runtime
+
+This branch is a prototype, not a released IPA. It reconnects the retained WebAssembly hook runtime on iOS, forces Wasmtime's Pulley interpreter (no native JIT or downloaded dylibs), and keeps normal native/content mod loading. Packages must be explicitly enabled through the existing mod list. The runtime keeps its package, dependency, API and hash checks and epoch deadlines. The experimental mobile limits are 64 MiB linear memory per group, four guest modules and 16 MiB combined module input. No serialized executable cache is used on iOS. In-process compilation has no hard wall-clock deadline; these limits are not a complete resource isolation guarantee.
+
+The CI probe checks the interpreter on macOS, cross-checks the iOS app and produces the matching horizon-wasm-std.wasm. A future test IPA must bundle that exact file next to the executable. Device execution, import UI, mod activation, trap handling and a complete Disabilities port remain unverified. Keep this branch isolated from stable until those checks pass.

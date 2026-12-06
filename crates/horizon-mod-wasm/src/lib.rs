@@ -476,13 +476,23 @@ pub fn load_installed(
         .filter(|private| !private.is_empty())
         .map(std::path::PathBuf::from);
     // In `HORIZON_PRIVATE` when it is set apart, as the game's other caches (`logging::cache_dir`).
+    #[cfg(not(target_os = "ios"))]
     let cache_home = private.clone().unwrap_or_else(|| game_dir.clone());
+    #[cfg(not(target_os = "ios"))]
     let mut cache = module_cache::ModuleCache::new(cache_home.join(module_cache::CACHE_DIR));
+    #[cfg(not(target_os = "ios"))]
     if let Ok(budget) = budget.as_ref() {
         cache.budget = *budget;
     }
+    // iOS cannot launch a compiler child. Do not read serialized native-code caches.
+    #[cfg(not(target_os = "ios"))]
+    let cache = Some(&cache);
+    #[cfg(target_os = "ios")]
+    let cache = None;
     let mod_list = horizon_mod_package::mod_list::ModList::load(game_dir);
     let memory_cap_mib = mod_list.wasm_memory_cap();
+    #[cfg(target_os = "ios")]
+    let memory_cap_mib = memory_cap_mib.min(64);
     let enabled = mod_list.enabled;
     let mut refused: Vec<_> = horizon_mod_package::selection::package_errors(
         horizon_mod_package::find(&game_dir.join(horizon_mod_package::mod_list::DIR))
@@ -511,6 +521,10 @@ pub fn load_installed(
             .filter_map(|path| horizon_mod_package::Package::read(&path).ok())
             .filter(|package| package.is_native())
             .collect();
+    #[cfg(target_os = "ios")]
+    let mut ios_packages = 0usize;
+    #[cfg(target_os = "ios")]
+    let mut ios_bytes = 16usize << 20;
     let packages: Vec<WasmPackage> =
         horizon_mod_package::selection::content_packages(game_dir, &enabled, dev)
             .filter(|selected| selected.package.manifest.wasm.is_some())
@@ -522,10 +536,21 @@ pub fn load_installed(
                     return None;
                 }
                 match horizon_mod_package::Package::read_wasm(&selected.path) {
-                    Ok(module) => Some(WasmPackage {
-                        manifest: selected.package.manifest,
-                        module,
-                    }),
+                    Ok(module) => {
+                        #[cfg(target_os = "ios")]
+                        {
+                            // Restrict aggregate compile input and the number of guest groups.
+                            if ios_packages >= 4 || module.len() > ios_bytes {
+                                refused.push((selected.package.manifest.id, Refusal::Package(
+                                    "iOS experimental WASM limit: four modules and 16 MiB total".into(),
+                                )));
+                                return None;
+                            }
+                            ios_packages += 1;
+                            ios_bytes -= module.len();
+                        }
+                        Some(WasmPackage { manifest: selected.package.manifest, module })
+                    },
                     Err(why) => {
                         refused.push((selected.package.manifest.id, Refusal::Package(why)));
                         None
@@ -551,12 +576,12 @@ pub fn load_installed(
                 .ok()
                 .map(|exe| exe.with_file_name("horizon-wasm-std.wasm"))
                 .into_iter()
-                .chain(private.map(|private| private.join("horizon-wasm-std.wasm")))
+                .chain(private.filter(|_| !cfg!(target_os = "ios")).map(|private| private.join("horizon-wasm-std.wasm")))
                 .find_map(|path| std::fs::read(path).ok());
             load_available_std(
                 std.as_deref(),
                 packages,
-                Some(&cache),
+                cache,
                 memory_cap_mib,
                 launch.installation_side(),
             )
