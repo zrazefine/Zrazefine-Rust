@@ -1,0 +1,8 @@
+schema = 1
+id = "disabilities_grayscale"
+name = "Disabilities — grayscale"
+version = "1.0.0"
+api = "0.1"
+description = "Luminance-only world post effect for the Disabilities adaptation. Select manually."
+[[post]]
+file = "post.wgsl"

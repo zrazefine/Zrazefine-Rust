@@ -1,4 +1,4 @@
-# Disabilities — ZRAZEFINE 0.2.1 (source; runtime testing pending)
+# Disabilities — ZRAZEFINE 0.3.0 (source; runtime testing pending)
 
 Independent Rust adaptation of the gameplay rules in the provided Disabilities 0.5.0+26.3 JAR by OddSense (ARR). No original Java code, assets or bytecode redistributed. These are fictional game mechanics, not medical descriptions or simulations. Motion effects are opt-in, no flashing effects are included.
 
@@ -13,7 +13,7 @@ All 30 original identifiers are retained. The following 29 have source implement
 - blind: blindness and sprint restriction
 - deaf: suppress positional and entity-bound world sounds; UI/music may still play
 - diabetes: four original food damage tiers
-- schizophrenia: occasional ambient sounds/particles; not the original client shadow renderer
+- schizophrenia: client-only depth-tested humanoid shadow, disappears when looked at or after 160 ticks; runtime verification pending
 - mute: chat cancellation, controller fallback still usable
 - seizures: bounded game slowdown/episode from random and low-hunger triggers; no flashing; damage/effect triggers not yet exact
 - cancer: progressive maximum health loss, floor of six base HP, restore own modifier on removal
@@ -26,7 +26,7 @@ All 30 original identifiers are retained. The following 29 have source implement
 - asthma: 10-second drain/recovery and vanilla air supply, with underwater handoff; UI parity pending
 - cerebral_palsy: occasional movement drift; clicks not yet emulated
 - narcolepsy: temporary movement lock and dark sleep overlay
-- parkinsons: optional bounded view drift; not exact crosshair-only motion
+- parkinsons: drifted crosshair sprite instead of camera rotation; attack indicator/raycast parity pending
 - pollen_allergy: direct 5x5x5 flower tag scan, poison; bee proximity still pending
 - insomnia: refuse bed sleep
 - arthritis: attack/mining speed modifiers
@@ -34,7 +34,7 @@ All 30 original identifiers are retained. The following 29 have source implement
 - adhd: selected hotbar randomization
 - tourettes: bounded optional camera drift, non-offensive local notification (not original word list)
 - vertigo: optional tilt/spin and nausea episodes
-- prosopagnosia: neutral common mob marker; not the original replacement model
+- prosopagnosia: independently textured humanoid replacement model; animation and special mobs still need parity tests
 - scoliosis: optional constant camera tilt
 - kleptomania: return tossed stack, cancel toss only on successful restoration
 - lactose_intolerance: milk bucket and pumpkin pie game rule; exact food list still needs verification
@@ -47,3 +47,6 @@ Remaining exact parity, API signatures and compatibility must be verified before
 
 ## 0.2.1 changes
 Timer advances regardless of creative/spectator game mode, commits independently of subsequent effects, integrated client prefers newer live state over stale attachment copies. Direct transient attribute writes replace command-driven modifiers; retry every five seconds. The Java HUD geometry, names and palette were audited from the supplied JAR. Hover descriptions, full grayscale, crosshair-only drift, inventory hiding/reveal and exact visual/audio parity are still outstanding. Strong motion effects remain opt-in; no flashing. The countdown regression test is present in source but has not been executed in this session.
+
+## 0.3.0 assets and client effects
+New original pixel art: 64px mod icon, 16px controller, 15px crosshair, black shadow texture, six humanoid texture tiles and two standalone models. No original copyrighted PNG or Java code is committed. Original shadow asset is uniform black; the Rust model uses an independently generated solid black texture. Shadow geometry uses a client-only instance, sampled floor collision, a 1/180 chance each active tick, a 160-tick lifetime and gaze-based removal. No real mob spawns. The crosshair uses a custom GUI sprite and does not rotate the camera for the tremor condition. Added manually selected companion shader (`disabilities-grayscale.hshader`, Options > Video Settings > Shaders > Shader Packs); this performs real luminance conversion of the world frame, not gray fog, but is not yet linked to the condition switch and does not recolor the HUD. Automatic grayscale on/off requires engine or shader-parameter integration; the grayscale menu condition remains disabled rather than misrepresenting support. Remaining issues: dementia hiding/reveal, exact text obfuscation, complete sound routing, full limb layers, exact animation/attack indicator, complete OCD pool. Build and device compatibility remain unverified. Previous 0.2.1 compile failure (Identifier conversion) corrected.

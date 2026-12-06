@@ -48,9 +48,23 @@ jobs:
               assert wasm.startswith(bytes([0,97,115,109]))
               assert hashlib.sha512(wasm).hexdigest() == m["wasm"]["sha512"]
           PY
+      - name: Package optional grayscale shader
+        run: |
+          python3 - <<'PY'
+          import pathlib, zipfile
+          folder = pathlib.Path('mods/disabilities/shader-companion')
+          out = pathlib.Path('mods/disabilities/target/horizon-mod/disabilities-grayscale.hshader')
+          with zipfile.ZipFile(out, 'w', compression=zipfile.ZIP_DEFLATED) as z:
+              for p in sorted(folder.rglob('*')):
+                  if p.is_file(): z.write(p, p.relative_to(folder).as_posix())
+          with zipfile.ZipFile(out) as z:
+              assert z.testzip() is None
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: Disabilities-ZRAZEFINE-hmod
-          path: mods/disabilities/target/horizon-mod/disabilities.hmod
+          path: |
+            mods/disabilities/target/horizon-mod/disabilities.hmod
+            mods/disabilities/target/horizon-mod/disabilities-grayscale.hshader
           if-no-files-found: error
           retention-days: 30

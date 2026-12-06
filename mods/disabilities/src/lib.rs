@@ -10,6 +10,8 @@ use mod_api::{
     RenderPlayerPreEvent, RenderLivingPreEvent, HumanoidPart, MovementInputEvent,
     PlayerLoggedOutEvent, PlayerRespawnedEvent, LivingRef, ActiveEffect, PlayerRef, StatType,
     AttributeModifier, AttributeOperation, ModifierLifetime,
+    Identifier, ModelRef, ModelInstance, ModelBakingCompletedEvent, StandaloneModelsEvent,
+    RenderLevelStage, RenderLevelStageEvent, GuiLayerPreEvent, GuiRenderPostEvent,
 
 };
 use std::collections::BTreeMap;
@@ -170,6 +172,49 @@ fn persist(host:&mut dyn ServerHost,id:u128,s:&State){
 }
 static CLIENT:LazyLock<Mutex<Option<State>>>=LazyLock::new(||Mutex::new(None));
 static CLIENT_TICKS:std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::new(0);
+static SHADOW_MODEL:Mutex<Option<ModelRef>>=Mutex::new(None);
+static FIGURE_MODEL:Mutex<Option<ModelRef>>=Mutex::new(None);
+#[derive(Default)]
+struct Apparition { position:Option<[f64;3]>, age:u32, rng:u64 }
+static APPARITION:LazyLock<Mutex<Apparition>>=LazyLock::new(||Mutex::new(Apparition{rng:0x9e3779b97f4a7c15,..Apparition::default()}));
+impl Apparition{
+    fn next(&mut self,n:u64)->u64{
+        self.rng^=self.rng<<13;self.rng^=self.rng>>7;self.rng^=self.rng<<17;self.rng%n
+    }
+    fn update(&mut self,host:&dyn ClientHost,enabled:bool){
+        if !enabled{self.position=None;self.age=0;return;}
+        if host.is_paused(){return;}
+        let Some(camera)=host.camera()else{self.position=None;return;};
+        let yaw=camera.yaw as f64*std::f64::consts::PI/180.0;
+        let pitch=camera.pitch as f64*std::f64::consts::PI/180.0;
+        let view=[-yaw.sin()*pitch.cos(),-pitch.sin(),yaw.cos()*pitch.cos()];
+        if let Some(pos)=self.position{
+            self.age+=1;
+            let d=[pos[0]-camera.position[0],pos[1]+0.9-camera.position[1],pos[2]-camera.position[2]];
+            let len=(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]).sqrt();
+            if len<0.001||self.age>160||(d[0]*view[0]+d[1]*view[1]+d[2]*view[2])/len>0.55{self.position=None;}
+            return;
+        }
+        if self.next(180)!=0{return;}
+        let side=if self.next(2)==0{-1.0}else{1.0};
+        let angle=yaw+side*(70.0+self.next(90) as f64).to_radians();
+        let range=6.0+self.next(7) as f64;
+        let x=camera.position[0]-angle.sin()*range;
+        let z=camera.position[2]+angle.cos()*range;
+        let start=(camera.position[1]-1.62).floor() as i32;
+        // Only use a position that has a floor in the current client world.
+        for dy in [0,-1,1,-2,2,-3,3]{
+            let y=start+dy;
+            let floor=host.block_collision([x.floor() as i32,y-1,z.floor() as i32]);
+            let feet=host.block_collision([x.floor() as i32,y,z.floor() as i32]);
+            let head=host.block_collision([x.floor() as i32,y+1,z.floor() as i32]);
+            if !floor.is_empty()&&feet.is_empty()&&head.is_empty(){
+                self.position=Some([x-0.5,y as f64,z-0.5]);self.age=0;break;
+            }
+        }
+    }
+}
+
 fn client()->Option<State>{CLIENT.lock().ok()?.clone()}
 fn client_has(n:usize)->bool{client().is_some_and(|s|s.has(n))}
 static STATES: LazyLock<Mutex<BTreeMap<u128, State>>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
@@ -202,7 +247,7 @@ fn effect(host: &mut dyn ServerHost, name: &str, id: &str, seconds: u32, amplifi
 fn attr(host: &mut dyn ServerHost, name: &str, attr: &str, key: &str, amount: f64, op: &str, on: bool) {
     let Some(p)=host.players().player_by_name(name)else{return;};
     let living=LivingRef::new(p.entity());
-    let id=format!("disabilities:{key}").into();
+    let Ok(id)=mod_api::Identifier::from_parts("disabilities",key) else{return;};
     let attribute=format!("minecraft:{attr}");
     if on {
         let op=match op{"add_multiplied_total"=>AttributeOperation::AddMultipliedTotal,"add_multiplied_base"=>AttributeOperation::AddMultipliedBase,_=>AttributeOperation::AddValue};
@@ -390,10 +435,7 @@ fn tick_player(host:&mut dyn ServerHost,id:u128){
         s.cancer_loss=(s.cancer_loss+1).min(14);
         attr(host,&name,"max_health","health_loss",-(s.cancer_loss as f64),"add_value",true);
     }
-    if s.has(4) && s.random(100)<3 {
-        let _=run(host,format!("execute as {name} at @s run playsound minecraft:ambient.cave master @s ~ ~ ~ 0.25 1"));
-        let _=run(host,format!("execute as {name} at @s run particle minecraft:smoke ^ ^1 ^3 0.15 0.2 0.15 0.01 8 normal @s"));
-    }
+    // The apparition is client-only world geometry, not an actual mob or smoke particles.
     let hungry=p.food(host).is_some_and(|f|f.level<=10);
     if s.has(6) && s.episode==0 && s.random(if hungry{15}else{160})==0 {
         s.episode=100;
@@ -584,6 +626,8 @@ impl Hooks for Mod {
                 (Some(a),None)=>Some(a),(None,b)=>b,
             }
         }else{None};
+        let apparition=state.as_ref().is_some_and(|s|s.has(4));
+        if let Ok(mut a)=APPARITION.lock(){a.update(host,apparition);}
         if let Ok(mut value)=CLIENT.lock(){*value=state;}
     }
     fn play_level_sound_at_position(&self,host:HostSide<'_>,_:&mut PlayLevelSoundAtPositionEvent<'_>)->Flow{
@@ -611,7 +655,7 @@ impl Hooks for Mod {
         let Some(s)=client()else{return;};
         let t=CLIENT_TICKS.load(std::sync::atomic::Ordering::Relaxed) as f32+event.partial;
         if s.has(26){event.shake.roll+=7.0;}
-        if s.has(17){event.shake.yaw+=(t*0.8).sin()*0.5;event.shake.pitch+=(t*1.1).cos()*0.5;}
+        // Parkinson's affects the crosshair rather than turning the camera.
         if s.has(23)&&((t as u32)%301)<6{event.shake.yaw+=(t*0.5).sin()*1.5;}
         if s.motion&&s.has(24)&&((t as u32)%1600)<160{event.shake.roll+=(t*0.06).sin()*8.0;}
     }
@@ -626,18 +670,48 @@ impl Hooks for Mod {
         }
         Flow::Continue
     }
-    fn render_living_pre(&self,host:&dyn ClientHost,event:&mut RenderLivingPreEvent<'_>)->Flow{
+    fn standalone_models(&self,_:&RegistrationContext,event:&mut StandaloneModelsEvent<'_>){
+        event.models.push("disabilities:block/shadow".into());
+        event.models.push("disabilities:block/figure".into());
+    }
+    fn model_baking_completed(&self,host:&mut dyn ClientHost,_:&mut ModelBakingCompletedEvent){
+        let assets=host.render_assets();
+        if let Ok(mut slot)=SHADOW_MODEL.lock(){*slot=Identifier::parse("disabilities:block/shadow").ok().and_then(|id|assets.model(&id).ok());}
+        if let Ok(mut slot)=FIGURE_MODEL.lock(){*slot=Identifier::parse("disabilities:block/figure").ok().and_then(|id|assets.model(&id).ok());}
+    }
+    fn render_level_stage(&self,_:&dyn ClientHost,event:&mut RenderLevelStageEvent<'_>){
+        if event.stage!=RenderLevelStage::AfterLevel{return;}
+        if !client_has(4){return;}
+        let model=SHADOW_MODEL.lock().ok().and_then(|v|*v);
+        let pos=APPARITION.lock().ok().and_then(|a|a.position);
+        if let (Some(model),Some(pos))=(model,pos){
+            let _=event.draw.draw_model_instances(model,&[ModelInstance::at(pos,0xff080808)]);
+        }
+    }
+    fn render_living_pre(&self,_host:&dyn ClientHost,event:&mut RenderLivingPreEvent<'_>)->Flow{
         if !client_has(25)||event.entity.kind=="minecraft:player"{return Flow::Continue;}
-        // A uniform neutral marker replaces the mob model; never disguise players.
-        let Some(key)=host.block_key("minecraft:gray_wool")else{return Flow::Continue;};
-        event.draw.push();event.draw.translate([-0.25,0.0,-0.25]);event.draw.scale([0.5,1.0,0.5]);
-        let drawn=event.draw.block(key,&[]);event.draw.pop();
+        let Some(model)=FIGURE_MODEL.lock().ok().and_then(|v|*v)else{return Flow::Continue;};
+        event.draw.push();event.draw.translate([-0.5,0.0,-0.5]);
+        let drawn=event.draw.model(model,0xffffffff).is_ok();
+        event.draw.pop();
         if drawn{Flow::Cancel}else{Flow::Continue}
+    }
+    fn gui_layer_pre(&self,host:&dyn ClientHost,event:&mut GuiLayerPreEvent<'_>)->Flow{
+        if event.layer!="minecraft:crosshair"||!client_has(17)||!host.camera_type().is_first_person(){return Flow::Continue;}
+        let [w,h]=event.draw.size();
+        let t=CLIENT_TICKS.load(std::sync::atomic::Ordering::Relaxed) as f32;
+        let x=(w*0.5+(t*0.79).sin()*4.0).round()-7.0;
+        let y=(h*0.5+(t*1.11).cos()*4.0).round()-7.0;
+        if event.draw.sprite("disabilities:gui/crosshair",[0.0,0.0,15.0,15.0],[x,y,15.0,15.0],None){Flow::Cancel}else{Flow::Continue}
     }
     fn render_gui_post(&self,_host:&dyn ClientHost,event:&mut RenderGuiPostEvent<'_>){
         let Some(s)=client()else{return;};
         let [w,h]=event.draw.size();
-        if s.has(16)&&s.episode>0{event.draw.fill([0.0,0.0,w,h],0xcc101010);}
+        // Smooth fade instead of an abrupt opaque rectangle.
+        if s.has(16)&&s.episode>0{
+            let a=((80u32.saturating_sub(s.episode).min(s.episode) as f32/20.0).clamp(0.0,1.0)*255.0) as u32;
+            event.draw.fill([0.0,0.0,w,h],a<<24);
+        }
         // Original uses a transparent top-left list at (4,4),
         // 12px header gap, 10px rows, and a 2px gap before the timer.
         if s.hud{
