@@ -1,0 +1,53 @@
+name: Build Disabilities hmod
+on:
+  push:
+    branches: [mods/disabilities]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: disabilities-hmod
+  cancel-in-progress: true
+jobs:
+  hmod:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pinned mod toolchain
+        run: |
+          bash tools/ci/rustup_install.sh --profile minimal --component rust-src --target wasm32-unknown-unknown
+          test -f "$(rustc --print sysroot)/lib/rustlib/src/rust/library/Cargo.lock"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: disabilities-hmod
+          cache-on-failure: true
+          cache-all-crates: true
+      - name: Build the checkout-local packer
+        run: cargo build -p cargo-horizon-mod
+      - name: Check mod source
+        run: cargo check --manifest-path mods/disabilities/Cargo.toml --target wasm32-unknown-unknown
+      - name: Build and pack the WASM mod
+        working-directory: mods/disabilities
+        run: ../../target/debug/cargo-horizon-mod build-local-wasm
+      - name: Validate built package
+        run: |
+          target/debug/cargo-horizon-mod check mods/disabilities/target/horizon-mod/disabilities.hmod
+          python3 - <<'PY'
+          import hashlib, zipfile, tomllib
+          p = "mods/disabilities/target/horizon-mod/disabilities.hmod"
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              m = tomllib.loads(z.read("horizon-mod.toml").decode())
+              wasm = z.read("mod.wasm")
+              assert wasm.startswith(bytes([0,97,115,109]))
+              assert hashlib.sha512(wasm).hexdigest() == m["wasm"]["sha512"]
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Disabilities-ZRAZEFINE-hmod
+          path: mods/disabilities/target/horizon-mod/disabilities.hmod
+          if-no-files-found: error
+          retention-days: 30

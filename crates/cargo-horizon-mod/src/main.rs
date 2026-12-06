@@ -91,6 +91,8 @@ fn main() -> ExitCode {
             .and_then(|()| wasm::build(Path::new("."), flag(&args[2..], "--catalog").map(Path::new), &args[2..].windows(2).filter(|a| a[0] == "--with").map(|a| PathBuf::from(&a[1])).collect::<Vec<_>>()))
             .and_then(|()| build(entry))
             .map(|p| println!("Built {}", p.display())),
+        // Repository-local developer build: the API is the same checkout as the installed experimental game.
+        Some("build-local-wasm") => wasm::build(Path::new("."), None, &[]),
         Some("wasm-std") => wasm::wasm_std(&args[1..]),
         Some("build") => {
             let sdk = if code_project(Path::new(".")) {
