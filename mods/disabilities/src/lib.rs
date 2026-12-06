@@ -12,7 +12,7 @@ use mod_api::{
     AttributeModifier, AttributeOperation, ModifierLifetime,
     Identifier, ModelRef, ModelInstance, ModelBakingCompletedEvent, StandaloneModelsEvent,
     RenderLevelStage, RenderLevelStageEvent, GuiLayerPreEvent, GuiLayerPostEvent, GuiRenderPostEvent,
-    ScreenRenderPostEvent, ScreenMouseButtonPressedPreEvent, ItemTooltipEvent, SoundPlay, SoundSource, ModelPart,
+    ScreenRenderPostEvent, ScreenMouseButtonPressedPreEvent, ItemTooltipEvent, SoundPlay, SoundSource, ModelPart, EffectCategory,
 
 };
 use std::collections::BTreeMap;
@@ -82,6 +82,18 @@ struct State {
     task_baseline: i32,
     task_target: u32,
     task_progress: u32,
+    task_cooldown:u32,
+    task_grace:u32,
+    task_violated:u32,
+    task_punishing:bool,
+    task_penalty_ticks:u32,
+    task_block:String,
+    last_health:Option<f32>,
+    episode_guard:u32,
+    asthma_damage_ticks:u32,
+    cake_baseline:Option<i32>,
+    vertigo_ticks:u32,
+    vertigo_dir:i32,
     was_crouching: bool,
     was_grounded: bool,
     episode: u32,
@@ -97,6 +109,8 @@ impl State {
             elapsed: 0, rng: ((uuid ^ (uuid >> 64)) as u64) | 1, ru: false, hud: true,
             motion: false, window: None, applied: 0, cancer_loss: 0, sprint: 0,
             task: 0, task_left: 0, task_baseline: 0, task_target: 0, task_progress: 0,
+            task_cooldown:300,task_grace:0,task_violated:0,task_punishing:false,task_penalty_ticks:0,task_block:String::new(),
+            last_health:None,episode_guard:0,asthma_damage_ticks:0,cake_baseline:None,vertigo_ticks:0,vertigo_dir:1,
             was_crouching: false, was_grounded: true, episode: 0, sleep_episode: 0,
             hidden_slots:0,hidden_epoch:0,hidden_items:vec![None;36],excluded: 0 }
     }
@@ -127,11 +141,43 @@ impl State {
     }
     fn clear_inactive_state(&mut self) {
         if !self.has(7){self.cancer_loss=0;}
-        if !self.has(8){self.task_left=0;self.task_progress=0;self.task_target=0;}
-        if !self.has(14){self.sprint=0;}
+        if !self.has(8){self.reset_task();self.task_cooldown=300;self.task_violated=0;}
+        if !self.has(14){self.sprint=0;self.asthma_damage_ticks=0;}
         if !self.has(13){self.hidden_slots=0;self.hidden_items.fill(None);}
         if !self.has(6){self.episode=0;}
         if !self.has(16){self.sleep_episode=0;}
+        if !self.has(24){self.vertigo_ticks=0;}
+    }
+    fn reset_task(&mut self){
+        self.task=0;self.task_left=0;self.task_progress=0;self.task_target=0;
+        self.task_grace=0;self.task_punishing=false;self.task_penalty_ticks=0;
+        self.task_baseline=0;self.task_block.clear();
+    }
+    fn next_task(&mut self){self.reset_task();self.task_cooldown=1200+self.random(2400);}
+    // 0=none, 1=deadline, 2=grace, 3=over-count. Return the gameplay
+    // consequence independently of host calls so the transitions are testable.
+    fn task_tick(&mut self,progress:u32)->u8{
+        if self.task==0{return 0;}
+        self.task_progress=progress;
+        if progress>self.task_target{
+            self.next_task();self.task_violated=60;return 3;
+        }
+        if self.task_grace>0{
+            self.task_grace-=1;
+            if self.task_grace==0{self.next_task();}
+            return 0;
+        }
+        if progress==self.task_target{
+            self.task_left=0;self.task_punishing=false;self.task_grace=60;return 2;
+        }
+        if self.task_punishing{
+            self.task_penalty_ticks+=1;
+            if self.task_penalty_ticks>=20{self.task_penalty_ticks=0;return 1;}
+        }else if self.task_left>0{
+            self.task_left-=1;
+            if self.task_left==0{self.task_punishing=true;self.task_penalty_ticks=0;}
+        }
+        0
     }
     fn title(&self, n: usize) -> &'static str {
         if self.ru { CONDITIONS[n].ru } else { CONDITIONS[n].en }
@@ -207,6 +253,14 @@ static SAVE:AttachmentType<State>=AttachmentType{
             ("task".into(),Tag::Int(s.task as i32)),("task_left".into(),Tag::Int(s.task_left as i32)),
             ("task_baseline".into(),Tag::Int(s.task_baseline)),("task_target".into(),Tag::Int(s.task_target as i32)),
             ("task_progress".into(),Tag::Int(s.task_progress as i32)),("episode".into(),Tag::Int(s.episode as i32)),
+            ("task_cooldown".into(),Tag::Int(s.task_cooldown as i32)),
+            ("task_grace".into(),Tag::Int(s.task_grace as i32)),
+            ("task_violated".into(),Tag::Int(s.task_violated as i32)),
+            ("task_punishing".into(),Tag::Int(s.task_punishing as i32)),
+            ("task_penalty".into(),Tag::Int(s.task_penalty_ticks as i32)),
+            ("task_block".into(),Tag::String(s.task_block.clone().into())),
+            ("vertigo_ticks".into(),Tag::Int(s.vertigo_ticks as i32)),
+            ("vertigo_dir".into(),Tag::Int(s.vertigo_dir)),
             ("sleep_episode".into(),Tag::Int(s.sleep_episode as i32)),
             ("elapsed".into(),Tag::Int((s.elapsed%2_000_000_000) as i32)),
             ("hidden_slots".into(),Tag::Long(s.hidden_slots as i64)),
@@ -223,12 +277,21 @@ static SAVE:AttachmentType<State>=AttachmentType{
             s.ru=saved_number(data,"ru",0)!=0;s.hud=saved_number(data,"hud",1)!=0;
             s.motion=saved_number(data,"motion",0)!=0;
             s.cancer_loss=saved_number(data,"loss",0).clamp(0,14) as u32;
-            s.sprint=saved_number(data,"sprint",0).clamp(0,400) as u32;
+            s.sprint=saved_number(data,"sprint",0).clamp(0,200) as u32;
             s.task=saved_number(data,"task",0).clamp(0,4) as u32;
             s.task_left=saved_number(data,"task_left",0).clamp(0,1200) as u32;
             s.task_baseline=saved_number(data,"task_baseline",0).max(0);
             s.task_target=saved_number(data,"task_target",0).clamp(0,32) as u32;
             s.task_progress=saved_number(data,"task_progress",0).clamp(0,32) as u32;
+            s.task_cooldown=saved_number(data,"task_cooldown",300).clamp(0,3600) as u32;
+            s.task_grace=saved_number(data,"task_grace",0).clamp(0,60) as u32;
+            s.task_violated=saved_number(data,"task_violated",0).clamp(0,60) as u32;
+            s.task_punishing=saved_number(data,"task_punishing",0)!=0;
+            s.task_penalty_ticks=saved_number(data,"task_penalty",0).clamp(0,19) as u32;
+            s.task_block=match data.get(&"task_block".into()){Some(Tag::String(v))=>v.to_string(),_=>String::new()};
+            if s.task_block.is_empty(){s.task_block=match s.task{3=>"minecraft:stone".into(),4=>"minecraft:dirt".into(),_=>String::new()};}
+            s.vertigo_ticks=saved_number(data,"vertigo_ticks",0).clamp(0,160) as u32;
+            s.vertigo_dir=if saved_number(data,"vertigo_dir",1)<0{-1}else{1};
             s.episode=saved_number(data,"episode",0).clamp(0,100) as u32;
             s.sleep_episode=saved_number(data,"sleep_episode",0).clamp(0,80) as u32;
             if !s.has(6){s.episode=0;}
@@ -453,9 +516,11 @@ fn task_segments(s:&State)->[(String,u32);4]{
         (true,1)=>"Присядь",(true,2)=>"Прыгни",(true,3)=>"Добудь камень",(true,4)=>"Поставь землю",
         (false,1)=>"Crouch",(false,2)=>"Jump",(false,3)=>"Mine stone",(false,4)=>"Place dirt",_=>"—",
     };
+    let block=s.task_block.strip_prefix("minecraft:").unwrap_or(&s.task_block).replace('_'," ");
+    let label=if s.task>=3&&!block.is_empty(){format!("{} {}",if s.task==3{if s.ru{"Добудь"}else{"Mine"}}else{if s.ru{"Поставь"}else{"Place"}},block)}else{label.to_owned()};
     let count=if s.ru{format!("{label} {} раз",s.task_target)}else{format!("{label} {} times",s.task_target)};
     let seconds=s.task_left.div_ceil(20);
-    let deadline=if s.ru{format!("урон через {seconds}с")}else{format!("damage in {seconds}s")};
+    let deadline=if s.task_punishing{if s.ru{"Время вышло".into()}else{"Time expired".into()}}else if s.ru{format!("урон через {seconds}с")}else{format!("damage in {seconds}s")};
     [
         (if s.ru{"ОКР: ".into()}else{"OCD: ".into()},0xff5555ff),
         (count,0xffffffff),
@@ -463,12 +528,55 @@ fn task_segments(s:&State)->[(String,u32);4]{
         (deadline,0xffff5555),
     ]
 }
-fn task_stat(host:&dyn ServerHost,p:PlayerRef,task:u32)->i32{
-    match task{
+fn task_stat(host:&dyn ServerHost,p:PlayerRef,s:&State)->i32{
+    match s.task{
         2=>p.stat(host,StatType::Custom,"minecraft:jump").unwrap_or(0),
-        3=>p.stat(host,StatType::Mined,"minecraft:stone").unwrap_or(0),
-        4=>p.stat(host,StatType::Used,"minecraft:dirt").unwrap_or(0),_=>0
+        3=>p.stat(host,StatType::Mined,&s.task_block).unwrap_or(0),
+        4=>p.stat(host,StatType::Used,&s.task_block).unwrap_or(0),_=>0
     }
+}
+fn assign_task(host:&dyn ServerHost,p:PlayerRef,s:&mut State)->bool{
+    // Select only tasks the player can perform: block placement from carried
+    // block stacks and mining from common blocks in the local loaded area.
+    let mut kinds=[1u32,2,3,4];
+    for i in (1..4).rev(){let j=s.random((i+1) as u32) as usize;kinds.swap(i,j);}
+    for kind in kinds{
+        let mut block=String::new();
+        let target=match kind{
+            1|2=>3+s.random(4),
+            4=>{
+                let mut counts=BTreeMap::<String,u32>::new();
+                if let Some(slots)=p.inventory_slots(host){for (slot,stack) in slots{
+                    if slot>=36{continue;}
+                    let id=stack.item().id(host);
+                    if host.block_key(&id).is_some(){*counts.entry(id).or_default()+=stack.count() as u32;}
+                }}
+                let choices:Vec<_>=counts.into_iter().filter(|(_,count)|*count>=8).collect();
+                if choices.is_empty(){continue;}
+                let (id,_)=&choices[s.random(choices.len() as u32) as usize];block=id.clone();
+                4+s.random(5)
+            }
+            3=>{
+                let (Some(level),Some(pos))=(p.level(host),p.entity().block_position(host))else{continue;};
+                let mut counts=BTreeMap::<String,u32>::new();
+                for x in -5..=5{for y in -3..=3{for z in -5..=5{
+                    let Some(key)=level.block(host,[pos[0]+x,pos[1]+y,pos[2]+z])else{continue;};
+                    let id=key.id(host);
+                    if matches!(id.as_str(),"minecraft:air"|"minecraft:cave_air"|"minecraft:void_air"|"minecraft:water"|"minecraft:lava"|"minecraft:bedrock"|"minecraft:barrier"|"minecraft:light"|"minecraft:nether_portal"|"minecraft:end_portal"|"minecraft:end_portal_frame"){continue;}
+                    *counts.entry(id).or_default()+=1;
+                }}}
+                let choices:Vec<_>=counts.into_iter().filter(|(_,count)|*count>=6).collect();
+                if choices.is_empty(){continue;}
+                let (id,_)=&choices[s.random(choices.len() as u32) as usize];block=id.clone();
+                2+s.random(3)
+            }
+            _=>continue,
+        };
+        s.task=kind;s.task_block=block;s.task_target=target;s.task_left=200;s.task_progress=0;
+        s.task_grace=0;s.task_punishing=false;s.task_penalty_ticks=0;
+        s.task_baseline=task_stat(host,p,s);return true;
+    }
+    false
 }
 fn offhand(host:&mut dyn ServerHost,id:u128,s:&State){
     if !s.has(9){return;}
@@ -574,10 +682,12 @@ fn tick_player(host:&mut dyn ServerHost,id:u128){
     let Some(p)=host.player(id)else{return;};
     let Some(mut s)=state_for(host,id)else{return;};
     if !valid_name(&s.name){return;}
-    let granted=s.advance_clock(20);
+    let granted=s.advance_clock(1);
     // Keep timer and active mask authoritative even if a later effect import fails.
-    if let Ok(mut states)=STATES.lock(){states.insert(id,s.clone());}
-    persist(host,id,&s);
+    if granted.is_some()||s.elapsed%20==0{
+        if let Ok(mut states)=STATES.lock(){states.insert(id,s.clone());}
+        persist(host,id,&s);
+    }
     if let Some(n)=granted{if !s.has(29){say(host,id,format!("+ {}",s.title(n)));}}
     let entity=p.entity();
     let crouching=entity.is_crouching(host).unwrap_or(false);
@@ -589,36 +699,45 @@ fn tick_player(host:&mut dyn ServerHost,id:u128){
     s.applied=s.mask;
     let t=s.elapsed;
     // Continuous effects expire on their own when the challenge is removed.
-    if s.has(0){effect(host,&name,"blindness",2,0);}
-    if s.has(7) && s.random(135)==0 {
+    if s.has(0)&&(t%20==0||(s.mask^old)&1!=0){effect(host,&name,"blindness",2,0);}
+    if s.has(7) && s.random(2700)==0 {
         s.cancer_loss=(s.cancer_loss+1).min(14);
         attr(host,&name,"max_health","health_loss",-(s.cancer_loss as f64),"add_value",true);
     }
     // The apparition is client-only world geometry, not an actual mob or smoke particles.
-    let hungry=p.food(host).is_some_and(|f|f.level<=10);
+    let living=LivingRef::new(entity);
+    let hp=living.health(host).unwrap_or(20.0);
+    let damage=s.last_health.map_or(0.0,|previous|(previous-hp).max(0.0));
+    s.last_health=Some(hp);
     s.clear_inactive_state();
-    s.episode=s.episode.saturating_sub(20);
-    s.sleep_episode=s.sleep_episode.saturating_sub(20);
-    if s.has(6) && s.episode==0 && s.random(if hungry{15}else{160})==0 {
-        s.episode=100;
-    }
-    // Sleep is a local client effect in the Java reference, not a server status.
-    s.sleep_episode=0;
-    if s.episode>0{
-        effect(host,&name,"slowness",2,4);
-        effect(host,&name,"weakness",2,0);
-    }
-    if s.has(8) {
-        if s.task_left==0 && s.random(90)==0 {
-            s.task=1+s.random(4);s.task_left=600;
-            s.task_target=2+s.random(4);s.task_progress=0;
-            s.task_baseline=task_stat(host,p,s.task);
+    s.episode_guard=s.episode_guard.saturating_sub(1);
+    // Compare the trigger set against the original: damage, hunger or a harmful game effect.
+    if hp<=0.0{s.episode=0;s.episode_guard=100;}
+    else if s.has(6)&&s.episode_guard==0{
+        if s.episode>0{
+            s.episode-=1;
+            if s.episode==0{s.episode_guard=20;}
+        }else{
+            let hungry=p.food(host).is_some_and(|f|f.level<10);
+            let harmful=living.effects(host).is_some_and(|effects|effects.iter().any(|e|e.id.category(host)==Some(EffectCategory::Harmful)));
+            if (damage>4.0&&s.random(2)==0)||((hungry||harmful)&&s.random(200)==0){s.episode=80;}
         }
-        if s.task_left>0{
-            if s.task==1 && crouching && !s.was_crouching{s.task_progress+=1;}
-            else if s.task>=2{s.task_progress=task_stat(host,p,s.task).saturating_sub(s.task_baseline).max(0) as u32;}
-            if s.task_progress>=s.task_target{s.task_left=0;}
-            else{s.task_left=s.task_left.saturating_sub(20);if s.task_left==0{let _=run(host,format!("damage {name} 2 minecraft:generic"));}}
+    }
+    s.sleep_episode=0;
+    if s.has(8){
+        s.task_violated=s.task_violated.saturating_sub(1);
+        if hp<=0.0{if s.task!=0{s.reset_task();s.task_cooldown=600;}}
+        else if s.task==0{
+            if s.task_cooldown>0{s.task_cooldown-=1;}
+            else if !assign_task(host,p,&mut s){s.task_cooldown=200;}
+        }else{
+            let progress=if s.task==1{s.task_progress+u32::from(crouching&&!s.was_crouching)}
+                else{task_stat(host,p,&s).saturating_sub(s.task_baseline).max(0) as u32};
+            let result=s.task_tick(progress);
+            if !protected&&(result==1||result==3){
+                let amount=if result==3{10}else{2};
+                let _=run(host,format!("damage {name} {amount} minecraft:generic"));
+            }
         }
     }
     s.was_crouching=crouching;
@@ -626,24 +745,24 @@ fn tick_player(host:&mut dyn ServerHost,id:u128){
         let max_air=entity.max_air_supply(host).unwrap_or(300).max(1);
         if entity.eye_fluid(host).flatten().is_some_and(|f|f=="minecraft:water"){
             let air=entity.air_supply(host).unwrap_or(max_air).clamp(0,max_air);
-            s.sprint=((max_air-air) as u32*200/max_air as u32).min(200);
+            s.sprint=((max_air-air) as u32*200/max_air as u32).min(200);s.asthma_damage_ticks=0;
         }else{
             // The original drains a full air meter in ten seconds and recovers at the same rate.
-            if sprinting{s.sprint=(s.sprint+20).min(200);}
-            else{s.sprint=s.sprint.saturating_sub(20);}
+            if sprinting{s.sprint=(s.sprint+1).min(200);}
+            else{s.sprint=s.sprint.saturating_sub(1);}
             let air=(max_air as f64*(1.0-s.sprint as f64/200.0)).round() as i32;
             let _=entity.set_air_supply(host,air);
-            if s.sprint>=200{let _=run(host,format!("damage {name} 2 minecraft:drown"));}
+            if s.sprint>=200{s.asthma_damage_ticks+=1;if s.asthma_damage_ticks>=20{s.asthma_damage_ticks=0;let _=run(host,format!("damage {name} 2 minecraft:drown"));}}
+            else{s.asthma_damage_ticks=0;}
         }
     }
-    if s.has(9){offhand(host,id,&s);}
+    if s.has(9)&&t%2==0{offhand(host,id,&s);}
     if s.has(13){
-        // 1/1200 per original game tick ≈ 1/60 per one-second effects pass.
-        if s.random(60)==0{shuffle_inventory(host,p,&mut s);}
-        prune_hidden(host,p,&mut s);
+        if s.random(1200)==0{shuffle_inventory(host,p,&mut s);}
+        if s.hidden_slots!=0&&t%5==0{prune_hidden(host,p,&mut s);}
     }else{s.hidden_slots=0;}
     s.was_grounded=grounded;
-    if s.has(18) && !protected && t%40==0 {
+    if s.has(18) && !protected && t%10==0 {
         // Read loaded blocks directly instead of recursively executing dozens of commands.
         if let (Some(level),Some(pos))=(p.level(host),entity.block_position(host)){
             let mut found=false;
@@ -652,23 +771,34 @@ fn tick_player(host:&mut dyn ServerHost,id:u128){
                     if host.block_in_tag(block,"minecraft:flowers")==Some(true){found=true;break 'pollen;}
                 }
             }}}
+            if !found{if let Some(bounds)=entity.bounding_box(host){
+                let min=bounds[0].map(|v|v-2.0);let max=bounds[1].map(|v|v+2.0);
+                found=level.entities_in(host,min,max).is_some_and(|es|es.iter().any(|e|e.kind(host).is_some_and(|k|k.id(host)=="minecraft:bee")));
+            }}
             if found{effect(host,&name,"poison",5,0);}
         }
     }
-    if s.has(22) && s.random(15)==0 {
-        let slot=s.random(9) as usize;
-        if let Some(p)=host.player(id){let _=p.set_selected_slot(host,slot);}
-    }
-    if s.has(23)&&s.random(100)==0{
+    if s.has(23)&&!s.has(5)&&s.random(800)==0{
         say(host,id,if s.ru{"[Игровое ограничение] Случайный тик"}else{"[Challenge] Random tic"});
     }
-    if s.has(24)&&s.motion&&s.random(100)==0{effect(host,&name,"nausea",5,0);}
+    if s.has(24)&&s.motion{
+        if s.vertigo_ticks>0{s.vertigo_ticks-=1;if t%20==0{effect(host,&name,"nausea",5,0);}}
+        else if s.random(1500)==0{s.vertigo_ticks=160;s.vertigo_dir=if s.random(2)==0{-1}else{1};}
+    }else{s.vertigo_ticks=0;}
+    let cake=p.stat(host,StatType::Custom,"minecraft:eat_cake_slice").unwrap_or(0);
+    let ate_cake=s.cake_baseline.is_some_and(|before|cake>before);
+    s.cake_baseline=Some(cake);
+    if ate_cake&&!protected{
+        if s.has(28){let _=run(host,format!("damage {name} 1000 minecraft:generic"));}
+        else if s.has(3){let _=run(host,format!("damage {name} 20 minecraft:generic"));}
+    }
     // Refresh persisted/visible state after the effects and retry transient modifiers periodically.
     let previous=if t%100==0{!s.mask}else{old};
     modifiers(host,&s,previous);
     if (s.mask^old)&(1<<1)!=0{grayscale(host,&s);}
-    persist(host,id,&s);
-    let menu_open=s.window.is_some();
+    let sync=t%20==0||granted.is_some();
+    if sync{persist(host,id,&s);}
+    let menu_open=sync&&s.window.is_some();
     if let Ok(mut states)=STATES.lock(){states.insert(id,s);}
     // Keep the menu countdown in sync, not only when a new challenge is granted.
     if menu_open{refresh(host,id);}
@@ -697,9 +827,6 @@ impl Hooks for Mod {
     }
     fn server_tick(&self,host:&mut dyn ServerHost,event:&mut ServerTickEvent<'_>){
         if !matches!(event.phase,mod_api::ServerTickPhase::ServerTickEnd{..}){return;}
-        use std::sync::atomic::{AtomicU32,Ordering};
-        static TICKS:AtomicU32=AtomicU32::new(0);
-        if TICKS.fetch_add(1,Ordering::Relaxed)%20!=0{return;}
         let mut ids:Vec<_>=STATES.lock().map(|s|s.keys().copied().collect()).unwrap_or_default();
         for p in host.players().server_players(){if !ids.contains(&p.uuid()){ids.push(p.uuid());}}
         for id in ids{tick_player(host,id);}
@@ -748,13 +875,13 @@ impl Hooks for Mod {
         let Some(s)=snapshot(p.uuid()) else{return;};
         let item=event.stack.item().id(host);
         if s.has(3){let amount=sugar_damage(item.as_ref());if amount>0{let _=run(host,format!("damage {name} {amount} minecraft:generic"));}}
-        if s.has(28)&&matches!(item.as_ref(),"minecraft:milk_bucket"|"minecraft:pumpkin_pie"){let _=run(host,format!("damage {name} 1000 minecraft:generic"));}
+        if s.has(28)&&item.as_ref()=="minecraft:milk_bucket"{let _=run(host,format!("damage {name} 1000 minecraft:generic"));}
     }
     fn player_logged_out(&self,_host:&mut dyn ServerHost,event:&mut PlayerLoggedOutEvent<'_>){
         if let Ok(mut states)=STATES.lock(){states.remove(&event.player);}
     }
     fn player_respawned(&self,host:&mut dyn ServerHost,event:&mut PlayerRespawnedEvent<'_>){
-        if let Some(mut s)=state_for(host,event.player){modifiers(host,&s,!s.mask);grayscale(host,&s);s.applied=s.mask;s.episode=0;s.sleep_episode=0;persist(host,event.player,&s);if let Ok(mut states)=STATES.lock(){states.insert(event.player,s);}}
+        if let Some(mut s)=state_for(host,event.player){modifiers(host,&s,!s.mask);grayscale(host,&s);s.applied=s.mask;s.episode=0;s.sleep_episode=0;s.episode_guard=100;s.last_health=None;s.cake_baseline=None;persist(host,event.player,&s);if let Ok(mut states)=STATES.lock(){states.insert(event.player,s);}}
     }
     fn can_player_sleep(&self,_host:&mut dyn ServerHost,event:&mut CanPlayerSleepEvent<'_>){
         if snapshot(event.player).is_some_and(|s|s.has(19)){*event.problem=Some("other_problem".into());}
@@ -801,11 +928,13 @@ impl Hooks for Mod {
         if deaf{let _=host.muffle_sounds(1.0,0.0,40,&[]);}
         else if was_deaf{let _=host.muffle_sounds(0.0,0.0,0,&[]);}
         let mut action=None;
+        let mut hotbar=None;
         let mut phantom_sound=None;
         if let Ok(mut fx)=CLIENT_FX.lock(){
             if let Some(s)=state.as_ref(){
                 if !host.is_paused(){
                     action=fx.step(s.mask,host.playing(),s.episode>0);
+                    if s.has(22)&&host.playing()&&fx.roll(300)==0{hotbar=Some(fx.roll(9)+1);}
                     if s.has(4)&&!deaf&&fx.roll(120)==0{
                         let angle=fx.unit() as f64*std::f64::consts::TAU;
                         let radius=3.0+6.0*fx.unit() as f64;
@@ -822,6 +951,7 @@ impl Hooks for Mod {
         }
         if let Some(sound)=phantom_sound{let _=host.play_local_sound(&sound,0);}
         if let Some(a)=action{let _=host.click_mapping(if a==0{"key.attack"}else{"key.use"});}
+        if let Some(slot)=hotbar{let _=host.click_mapping(&format!("key.hotbar.{slot}"));}
         let apparition=state.as_ref().is_some_and(|s|s.has(4));
         if let Ok(mut a)=APPARITION.lock(){a.update(host,apparition);}
         if let Ok(mut value)=CLIENT.lock(){*value=state;}
@@ -868,7 +998,7 @@ impl Hooks for Mod {
         if s.motion&&s.has(26){event.shake.roll+=7.0;}
         // Parkinson's affects the crosshair rather than turning the camera.
         if s.motion&&s.has(23)&&((t as u32)%301)<6{event.shake.yaw+=(t*0.5).sin()*1.5;}
-        if s.motion&&s.has(24)&&((t as u32)%1600)<160{event.shake.roll+=(t*0.06).sin()*8.0;}
+        if s.motion&&s.has(24)&&s.vertigo_ticks>0{event.shake.roll+=s.vertigo_dir as f32*(t*0.06).sin()*8.0;}
     }
     fn render_arm(&self,host:&dyn ClientHost,event:&mut RenderArmEvent<'_>)->Flow{
         if event.left!=host.gui_options().main_hand_left&&client_has(9){Flow::Cancel}else{Flow::Continue}
@@ -1034,7 +1164,11 @@ impl Hooks for Mod {
             }
         }
         // OCD is separate from the list and appears centered 68 pixels above the bottom.
-        if s.has(8)&&s.task_left>0{
+        if s.has(8)&&(s.task_violated>0||s.task_grace>0){
+            let violated=s.task_violated>0;
+            let line=match (s.ru,violated){(true,true)=>"Задание нарушено",(true,false)=>"Задание выполнено",(false,true)=>"OCD violated",(false,false)=>"OCD satisfied"};
+            event.draw.text(line,[((w-event.draw.text_width(line))*0.5).max(0.0),(h-68.0).max(0.0)],hud_color(if violated{0xffaa0000}else{0xff55ff55},s.has(1)),true);
+        }else if s.has(8)&&(s.task_left>0||s.task_punishing){
             let parts=task_segments(&s);
             let line_width: f32=parts.iter().map(|(label,_)|event.draw.text_width(label)).sum();
             let mut x=((w-line_width)*0.5).max(0.0);
@@ -1105,6 +1239,16 @@ mod tests {
         assert!(a[0]>0.0&&a[1]<0.0);
         for _ in 0..10000{f.step(1<<17,true,false);assert!(f.yaw.abs()<=12.0&&f.pitch.abs()<=9.0);}
         f.step(0,true,false);assert_eq!(f.sleep,0);
+    }
+    #[test] fn task_state_has_deadline_grace_and_overcount(){
+        let mut s=State::new("Tester".into(),2);
+        s.task=1;s.task_target=3;s.task_left=1;
+        assert_eq!(s.task_tick(2),0);assert!(s.task_punishing);
+        for _ in 0..19{assert_eq!(s.task_tick(2),0);}
+        assert_eq!(s.task_tick(2),1);
+        assert_eq!(s.task_tick(3),2);assert_eq!(s.task_grace,60);
+        assert_eq!(s.task_tick(4),3);assert_eq!(s.task_violated,60);
+        assert!((1200..3600).contains(&s.task_cooldown));
     }
     #[test] fn inventory_mapping(){
         assert_eq!(player_slot(None,46,9),Some(9));
