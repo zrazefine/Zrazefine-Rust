@@ -8658,6 +8658,8 @@ impl Renderer {
                 })
         });
         if frame.menu_blur_cache
+            // A full-frame mod effect must include the newly drawn menu as well.
+            && !frame.post_effects.effects.iter().any(|id| id == "disabilities:grayscale")
             && fg_frames.is_none()
             && checks.is_none()
             && frame.menu_blur.is_some_and(|r| self.has_menu_blur_cache(r))
@@ -12949,9 +12951,33 @@ impl Renderer {
             .screenshot
             .take_if(|request| overlay.real && request.size.is_some())
             .and_then(|request| self.take_readback(request, encoder, target_texture));
+        // Most vanilla chains run before the GUI. The Disabilities monochrome
+        // challenge is explicitly a full-picture effect on the SDR mobile path.
+        // Leave every other chain in its original order, and keep the early
+        // fallback on HDR or a surface that cannot be copied.
+        let full_frame_gray = !frame.title
+            && self.hdr.is_none()
+            && target_texture.usage().contains(wgpu::TextureUsages::COPY_SRC)
+            && frame.post_effects.effects.iter().any(|id| id == "disabilities:grayscale");
+        let world_effects: Vec<String>;
+        let early_effects = if full_frame_gray {
+            world_effects = frame.post_effects.effects.iter()
+                .filter(|id| id.as_str() != "disabilities:grayscale")
+                .cloned().collect();
+            world_effects.as_slice()
+        } else {
+            frame.post_effects.effects
+        };
+        let early = crate::post_chain::Request {
+            effects: early_effects,
+            root: frame.post_effects.root,
+            menu_blur_radius: frame.post_effects.menu_blur_radius,
+            globals: frame.post_effects.globals,
+            extras: frame.post_effects.extras,
+        };
         // GameRenderer.render: applyPostEffects, after the level and before the GUI.
         if !frame.title
-            && !frame.post_effects.effects.is_empty()
+            && !early.effects.is_empty()
             && target_texture
                 .usage()
                 .contains(wgpu::TextureUsages::COPY_SRC)
@@ -12978,7 +13004,7 @@ impl Renderer {
                 [self.config.width, self.config.height],
                 // The scaled world pass drew its own depth buffer.
                 overlay.world_depth.then_some(&self.depth),
-                &frame.post_effects,
+                &early,
                 timing.as_mut(),
             );
         }
@@ -13187,6 +13213,23 @@ impl Renderer {
             blur_at..frame.hud.vertices.len() as u32,
             timing.as_mut(),
         );
+        // Apply the mod's luminance conversion after all HUD/menu vertices,
+        // including item sprites, health, hotbar, chat and screen overlays.
+        if full_frame_gray {
+            let ids = ["disabilities:grayscale".to_owned()];
+            let late = crate::post_chain::Request {
+                effects: &ids,
+                root: frame.post_effects.root,
+                menu_blur_radius: frame.post_effects.menu_blur_radius,
+                globals: frame.post_effects.globals,
+                extras: frame.post_effects.extras,
+            };
+            let post = self.post_effects.get_or_insert_with(|| crate::post_chain::PostEffects::new(&self.device));
+            post.apply(
+                &self.device, &self.queue, encoder, target_texture, view_target,
+                [self.config.width, self.config.height], None, &late, timing.as_mut(),
+            );
+        }
         if overlay.real {
             self.own_timing = timing;
         }
