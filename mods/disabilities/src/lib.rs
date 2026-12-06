@@ -389,12 +389,20 @@ fn apply_slot(host: &mut dyn ServerHost,id:u128,slot:usize) {
     }
     refresh(host,id);
 }
-fn task_text(s:&State)->String{
+fn task_segments(s:&State)->[(String,u32);4]{
     let label=match (s.ru,s.task){
         (true,1)=>"Присядь",(true,2)=>"Прыгни",(true,3)=>"Добудь камень",(true,4)=>"Поставь землю",
         (false,1)=>"Crouch",(false,2)=>"Jump",(false,3)=>"Mine stone",(false,4)=>"Place dirt",_=>"—",
     };
-    format!("{label} {}/{} • {}s",s.task_progress,s.task_target,(s.task_left+19)/20)
+    let count=if s.ru{format!("{label} {} раз",s.task_target)}else{format!("{label} {} times",s.task_target)};
+    let seconds=s.task_left.div_ceil(20);
+    let deadline=if s.ru{format!("урон через {seconds}с")}else{format!("damage in {seconds}s")};
+    [
+        (if s.ru{"ОКР: ".into()}else{"OCD: ".into()},0xff5555ff),
+        (count,0xffffffff),
+        (format!(" - {}/{} - ",s.task_progress,s.task_target),0xffaaaaaa),
+        (deadline,0xffff5555),
+    ]
 }
 fn task_stat(host:&dyn ServerHost,p:PlayerRef,task:u32)->i32{
     match task{
@@ -885,8 +893,14 @@ impl Hooks for Mod {
         }
         // OCD is separate from the list and appears centered 68 pixels above the bottom.
         if s.has(8)&&s.task_left>0{
-            let line=task_text(&s);let x=(w-event.draw.text_width(&line))*0.5;
-            event.draw.text(&line,[x,h-68.0],hud_color(0xffffffff,s.has(1)),true);
+            let parts=task_segments(&s);
+            let line_width: f32=parts.iter().map(|(label,_)|event.draw.text_width(label)).sum();
+            let mut x=((w-line_width)*0.5).max(0.0);
+            let y=(h-68.0).max(0.0);
+            for (label,color) in parts {
+                event.draw.text(&label,[x,y],hud_color(color,s.has(1)),true);
+                x+=event.draw.text_width(&label);
+            }
         }
 
     }
