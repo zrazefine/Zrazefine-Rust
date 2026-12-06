@@ -9,6 +9,7 @@ use mod_api::{
     CanPlayerSleepEvent, PlayerSwapHandsEvent, ItemTossEvent, RenderArmEvent,
     RenderPlayerPreEvent, RenderLivingPreEvent, HumanoidPart, MovementInputEvent,
     PlayerLoggedOutEvent, PlayerRespawnedEvent, LivingRef, ActiveEffect, PlayerRef, StatType,
+    AttributeModifier, AttributeOperation, ModifierLifetime,
 
 };
 use std::collections::BTreeMap;
@@ -16,38 +17,46 @@ use std::sync::{LazyLock, Mutex};
 
 const INTERVAL: u32 = 12_000;
 const MENU_SLOTS: usize = 54;
+// Vanilla formatting colors used by the source mod's enum, in its exact order.
+const HUD_COLORS:[u32;30]=[
+    0xff555555,0xffaaaaaa,0xff55ffff,0xffff55ff,0xffaa00aa,0xffffffff,
+    0xffffff55,0xff00aa00,0xff5555ff,0xffffaa00,0xffff5555,0xff55ff55,
+    0xff00aaaa,0xff0000aa,0xffaa0000,0xffffaa00,0xffffff55,0xff55ffff,
+    0xff55ff55,0xff555555,0xffaaaaaa,0xffffffff,0xffffff55,0xffff55ff,
+    0xffaa00aa,0xffffaa00,0xff00aaaa,0xffff5555,0xffffffff,0xffaaaaaa,
+];
 struct Condition { id: &'static str, en: &'static str, ru: &'static str, supported: bool, approximate: bool }
 const CONDITIONS: [Condition; 30] = [
-    Condition { id: "blind", en: "Blindness", ru: "Слепота", supported: true, approximate: false },
-    Condition { id: "color_blind", en: "Color blindness", ru: "Дальтонизм", supported: false, approximate: false },
-    Condition { id: "deaf", en: "Deafness", ru: "Глухота", supported: true, approximate: true },
+    Condition { id: "blind", en: "Blind", ru: "Слепота", supported: true, approximate: false },
+    Condition { id: "color_blind", en: "Color Blind", ru: "Дальтонизм", supported: false, approximate: false },
+    Condition { id: "deaf", en: "Deaf", ru: "Глухота", supported: true, approximate: true },
     Condition { id: "diabetes", en: "Diabetes", ru: "Диабет", supported: true, approximate: true },
-    Condition { id: "schizophrenia", en: "Hallucination challenge", ru: "Шизофрения (игровой эффект)", supported: true, approximate: true },
+    Condition { id: "schizophrenia", en: "Schizophrenia", ru: "Шизофрения (игровой эффект)", supported: true, approximate: true },
     Condition { id: "mute", en: "Mute", ru: "Немота", supported: true, approximate: false },
-    Condition { id: "seizures", en: "Seizure challenge", ru: "Приступы (игровой эффект)", supported: true, approximate: true },
-    Condition { id: "cancer", en: "Maximum health loss", ru: "Потеря максимального здоровья", supported: true, approximate: false },
-    Condition { id: "ocd", en: "Compulsion tasks", ru: "ОКР (игровые задания)", supported: true, approximate: true },
-    Condition { id: "amputated_offhand", en: "Missing offhand", ru: "Нет второй руки", supported: true, approximate: true },
-    Condition { id: "amputated_leg", en: "Missing leg", ru: "Нет ноги", supported: true, approximate: true },
+    Condition { id: "seizures", en: "Seizures", ru: "Приступы (игровой эффект)", supported: true, approximate: true },
+    Condition { id: "cancer", en: "Cancer", ru: "Потеря максимального здоровья", supported: true, approximate: false },
+    Condition { id: "ocd", en: "OCD", ru: "ОКР (игровые задания)", supported: true, approximate: true },
+    Condition { id: "amputated_offhand", en: "Amputated Offhand", ru: "Нет второй руки", supported: true, approximate: true },
+    Condition { id: "amputated_leg", en: "Amputated Leg", ru: "Нет ноги", supported: true, approximate: true },
     Condition { id: "dyslexia", en: "Dyslexia", ru: "Дислексия", supported: true, approximate: true },
     Condition { id: "short", en: "Short", ru: "Низкий рост", supported: true, approximate: false },
-    Condition { id: "dementia", en: "Memory challenge", ru: "Деменция", supported: true, approximate: true },
+    Condition { id: "dementia", en: "Dementia", ru: "Деменция", supported: true, approximate: true },
     Condition { id: "asthma", en: "Asthma", ru: "Астма", supported: true, approximate: true },
-    Condition { id: "cerebral_palsy", en: "Movement challenge", ru: "ДЦП (игровой эффект)", supported: true, approximate: true },
+    Condition { id: "cerebral_palsy", en: "Cerebral Palsy", ru: "ДЦП (игровой эффект)", supported: true, approximate: true },
     Condition { id: "narcolepsy", en: "Narcolepsy", ru: "Нарколепсия", supported: true, approximate: true },
-    Condition { id: "parkinsons", en: "Tremor challenge", ru: "Тремор", supported: true, approximate: true },
-    Condition { id: "pollen_allergy", en: "Pollen allergy", ru: "Аллергия на пыльцу", supported: true, approximate: true },
+    Condition { id: "parkinsons", en: "Parkinson's", ru: "Тремор", supported: true, approximate: true },
+    Condition { id: "pollen_allergy", en: "Pollen Allergy", ru: "Аллергия на пыльцу", supported: true, approximate: true },
     Condition { id: "insomnia", en: "Insomnia", ru: "Бессонница", supported: true, approximate: false },
     Condition { id: "arthritis", en: "Arthritis", ru: "Артрит", supported: true, approximate: false },
-    Condition { id: "brittle_bones", en: "Brittle bones", ru: "Хрупкие кости", supported: true, approximate: false },
-    Condition { id: "adhd", en: "Random hotbar slot", ru: "СДВГ", supported: true, approximate: false },
-    Condition { id: "tourettes", en: "Random tic challenge", ru: "Синдром Туретта (игровой эффект)", supported: true, approximate: true },
+    Condition { id: "brittle_bones", en: "Brittle Bones", ru: "Хрупкие кости", supported: true, approximate: false },
+    Condition { id: "adhd", en: "ADHD", ru: "СДВГ", supported: true, approximate: false },
+    Condition { id: "tourettes", en: "Tourette's", ru: "Синдром Туретта (игровой эффект)", supported: true, approximate: true },
     Condition { id: "vertigo", en: "Vertigo", ru: "Головокружение", supported: true, approximate: true },
     Condition { id: "prosopagnosia", en: "Prosopagnosia", ru: "Прозопагнозия", supported: true, approximate: true },
     Condition { id: "scoliosis", en: "Scoliosis", ru: "Сколиоз", supported: true, approximate: false },
     Condition { id: "kleptomania", en: "Kleptomania", ru: "Клептомания", supported: true, approximate: true },
-    Condition { id: "lactose_intolerance", en: "Lactose intolerance", ru: "Непереносимость лактозы", supported: true, approximate: true },
-    Condition { id: "anosognosia", en: "Hidden condition list", ru: "Скрытый список ограничений", supported: true, approximate: false },
+    Condition { id: "lactose_intolerance", en: "Lactose Intolerance", ru: "Непереносимость лактозы", supported: true, approximate: true },
+    Condition { id: "anosognosia", en: "Anosognosia", ru: "Скрытый список ограничений", supported: true, approximate: false },
 ];
 #[derive(Clone)]
 struct State {
@@ -88,6 +97,14 @@ impl State {
     fn has(&self, n: usize) -> bool { self.mask & (1u32 << n) != 0 }
     fn toggle(&mut self, n: usize) {
         if CONDITIONS.get(n).is_some_and(|c| c.supported) { self.mask ^= 1u32 << n; }
+    }
+    // Advance the actual server clock even for creative players, as in the Java run state.
+    fn advance_clock(&mut self, ticks:u32)->Option<usize>{
+        self.elapsed=self.elapsed.wrapping_add(ticks);
+        if !self.timer{return None;}
+        if self.remaining>ticks{self.remaining-=ticks;return None;}
+        self.remaining=self.interval;
+        self.grant()
     }
     fn random(&mut self, n: u32) -> u32 {
         self.rng ^= self.rng << 13;
@@ -183,16 +200,22 @@ fn effect(host: &mut dyn ServerHost, name: &str, id: &str, seconds: u32, amplifi
     let _=LivingRef::new(p.entity()).add_effect(host,&active);
 }
 fn attr(host: &mut dyn ServerHost, name: &str, attr: &str, key: &str, amount: f64, op: &str, on: bool) {
-    let _ = run(host, format!("attribute {name} minecraft:{attr} modifier remove disabilities:{key}"));
+    let Some(p)=host.players().player_by_name(name)else{return;};
+    let living=LivingRef::new(p.entity());
+    let id=format!("disabilities:{key}").into();
+    let attribute=format!("minecraft:{attr}");
     if on {
-        let _ = run(host, format!("attribute {name} minecraft:{attr} modifier add disabilities:{key} {amount} {op}"));
+        let op=match op{"add_multiplied_total"=>AttributeOperation::AddMultipliedTotal,"add_multiplied_base"=>AttributeOperation::AddMultipliedBase,_=>AttributeOperation::AddValue};
+        let _=living.replace_attribute_modifier(host,&attribute,AttributeModifier::new(id,amount,op),ModifierLifetime::Transient);
+    }else{
+        let _=living.remove_attribute_modifier(host,&attribute,&id);
     }
 }
 fn modifiers(host: &mut dyn ServerHost, s: &State, old: u32) {
     let changed = s.mask ^ old;
     let n = &s.name;
-    // Jump-to-move is handled at input/ground-state; never leave a permanent leg speed modifier.
-    if changed & (1<<10) != 0 { attr(host,n,"movement_speed","leg",0.0,"add_multiplied_total",false); }
+    // Original uses zero movement-speed multiplier; the modifier is transient.
+    if changed & (1<<10) != 0 { attr(host,n,"movement_speed","leg",-1.0,"add_multiplied_total",s.has(10)); }
     if changed & (1<<12) != 0 {
         attr(host,n,"scale","short_scale",-0.1667,"add_value",s.has(12));
         attr(host,n,"block_interaction_range","short_block",-0.5,"add_value",s.has(12));
@@ -224,7 +247,7 @@ fn menu_items(host: &dyn ServerHost, s: &State) -> Vec<Option<ItemStack>> {
         let suffix = if c.approximate { " ~" } else { "" };
         result[n] = item(host,icon,&format!("{}: {status}{suffix}", s.title(n)));
     }
-    result[36] = item(host,"clock",&format!("{}: {}",if s.ru {"Таймер"} else {"Timer"},if s.timer {"ON"} else {"OFF"}));
+    result[36] = item(host,"clock",&format!("{}: {} • {}:{:02}",if s.ru {"Таймер"} else {"Timer"},if s.timer {"ON"} else {"OFF"},s.remaining/1200,(s.remaining/20)%60));
     result[37] = item(host,"redstone",&format!("- 1 min ({})",s.interval/1200));
     result[38] = item(host,"glowstone_dust",&format!("+ 1 min ({})",s.interval/1200));
     result[39] = item(host,"ender_pearl",if s.ru {"Случайное ограничение"} else {"Random challenge"});
@@ -275,10 +298,18 @@ fn apply_slot(host: &mut dyn ServerHost,id:u128,slot:usize) {
     if !next.has(7) { next.cancer_loss=0; }
     if !next.has(8) { next.task_left=0; }
     if !next.has(14) { next.sprint=0; }
-    next.applied=next.mask;
+    if !next.has(6)&&!next.has(16){next.episode=0;}
+    // Save first, and let the next tick retry transient attributes if the host refused them.
+    next.applied=before.applied;
     if let Ok(mut states)=STATES.lock(){states.insert(id,next.clone());}
-    modifiers(host,&next,before.mask);
     persist(host,id,&next);
+    modifiers(host,&next,before.mask);
+    if before.has(14)&&!next.has(14){
+        if let Some(p)=host.player(id){
+            let e=p.entity();
+            if e.is_in_water(host)!=Some(true){let max=e.max_air_supply(host).unwrap_or(300);let _=e.set_air_supply(host,max);}
+        }
+    }
     refresh(host,id);
 }
 fn task_text(s:&State)->String{
@@ -338,19 +369,17 @@ fn sugar_damage(item:&str)->u32{
 fn tick_player(host:&mut dyn ServerHost,id:u128){
     let Some(p)=host.player(id)else{return;};
     let Some(mut s)=state_for(host,id)else{return;};
-    if p.is_creative(host)==Some(true)||p.is_spectator(host)==Some(true){return;}
+    if !valid_name(&s.name){return;}
+    let granted=s.advance_clock(20);
+    // Keep timer and active mask authoritative even if a later effect import fails.
+    if let Ok(mut states)=STATES.lock(){states.insert(id,s.clone());}
+    persist(host,id,&s);
+    if let Some(n)=granted{if !s.has(29){say(host,id,format!("+ {}",s.title(n)));}}
     let entity=p.entity();
     let crouching=entity.is_crouching(host).unwrap_or(false);
     let sprinting=entity.is_sprinting(host).unwrap_or(false);
     let grounded=entity.on_ground(host).unwrap_or(true);
-    if !valid_name(&s.name){return;}
-    s.elapsed=s.elapsed.wrapping_add(20);
-    if s.timer && s.remaining<=20 {
-        s.remaining=s.interval;
-        if let Some(n)=s.grant(){
-            if !s.has(29){say(host,id,format!("+ {}",s.title(n)));}
-        }
-    } else if s.timer {s.remaining-=20;}
+    let protected=p.is_creative(host)==Some(true)||p.is_spectator(host)==Some(true);
     let name=s.name.clone();
     let old=s.applied;
     s.applied=s.mask;
@@ -389,26 +418,37 @@ fn tick_player(host:&mut dyn ServerHost,id:u128){
         }
     }
     s.was_crouching=crouching;
-    if s.has(14) {
-        if sprinting{s.sprint=(s.sprint+20).min(400);}
-        else{s.sprint=s.sprint.saturating_sub(40);}
-        if s.sprint>=200 {effect(host,&name,"slowness",2,1);let _=run(host,format!("damage {name} 2 minecraft:drown"));}
+    if s.has(14)&&!protected {
+        let max_air=entity.max_air_supply(host).unwrap_or(300).max(1);
+        if entity.eye_fluid(host).flatten().is_some_and(|f|f=="minecraft:water"){
+            let air=entity.air_supply(host).unwrap_or(max_air).clamp(0,max_air);
+            s.sprint=((max_air-air) as u32*200/max_air as u32).min(200);
+        }else{
+            // The original drains a full air meter in ten seconds and recovers at the same rate.
+            if sprinting{s.sprint=(s.sprint+20).min(200);}
+            else{s.sprint=s.sprint.saturating_sub(20);}
+            let air=(max_air as f64*(1.0-s.sprint as f64/200.0)).round() as i32;
+            let _=entity.set_air_supply(host,air);
+            if s.sprint>=200{let _=run(host,format!("damage {name} 2 minecraft:drown"));}
+        }
     }
     if s.has(9){offhand(host,id,&s);}
     if s.has(13){
         s.shuffle_wait=s.shuffle_wait.saturating_sub(1);
         if s.shuffle_wait==0{s.shuffle_wait=30+s.random(90);shuffle_inventory(host,p,&mut s);}
     }
-    if s.has(10)&&grounded{
-        let vy=entity.velocity(host).map_or(0.0,|v|v[1]);
-        let _=entity.set_velocity(host,[0.0,vy,0.0]);
-    }
     s.was_grounded=grounded;
-    if s.has(18) && t%40==0 {
-        'pollen: for x in -2..=2{for y in -1..=1{for z in -2..=2{
-            if x*x+y*y+z*z>4{continue;}
-            if run(host,format!("execute as {name} at @s if block ~{x} ~{y} ~{z} #minecraft:flowers run effect give @s minecraft:poison 5 0 true")){break 'pollen;}
-        }}}
+    if s.has(18) && !protected && t%40==0 {
+        // Read loaded blocks directly instead of recursively executing dozens of commands.
+        if let (Some(level),Some(pos))=(p.level(host),entity.block_position(host)){
+            let mut found=false;
+            'pollen: for x in -2..=2{for y in -2..=2{for z in -2..=2{
+                if let Some(block)=level.block(host,[pos[0]+x,pos[1]+y,pos[2]+z]){
+                    if host.block_in_tag(block,"minecraft:flowers")==Some(true){found=true;break 'pollen;}
+                }
+            }}}
+            if found{effect(host,&name,"poison",5,0);}
+        }
     }
     if s.has(22) && s.random(20)==0 {
         let slot=s.random(9) as usize;
@@ -418,9 +458,12 @@ fn tick_player(host:&mut dyn ServerHost,id:u128){
         say(host,id,if s.ru{"[Игровое ограничение] Случайный тик"}else{"[Challenge] Random tic"});
     }
     if s.has(24)&&s.motion&&s.random(100)==0{effect(host,&name,"nausea",5,0);}
-    modifiers(host,&s,old);
+    // Refresh persisted/visible state after the effects and retry transient modifiers periodically.
+    let previous=if t%100==0{!s.mask}else{old};
+    modifiers(host,&s,previous);
     persist(host,id,&s);
     if let Ok(mut states)=STATES.lock(){states.insert(id,s);}
+    if granted.is_some(){refresh(host,id);}
 }
 #[derive(Default)]
 struct Mod;
@@ -532,7 +575,14 @@ impl Hooks for Mod {
     fn client_tick_post(&self,host:&mut dyn ClientHost,_:&mut ClientTickPostEvent){
         CLIENT_TICKS.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
         let state=if let Some(p)=host.local_player(){
-            SAVE.get_existing(host,Holder::Player(p.uuid())).ok().flatten().or_else(||snapshot(p.uuid()))
+            // The integrated server and client share the mod instance. Prefer the
+            // latest authoritative state over a stale client attachment copy.
+            let shared=snapshot(p.uuid());
+            let synced=SAVE.get_existing(host,Holder::Player(p.uuid())).ok().flatten();
+            match (shared,synced){
+                (Some(a),Some(b))=>Some(if a.elapsed>=b.elapsed{a}else{b}),
+                (Some(a),None)=>Some(a),(None,b)=>b,
+            }
         }else{None};
         if let Ok(mut value)=CLIENT.lock(){*value=state;}
     }
@@ -552,19 +602,18 @@ impl Hooks for Mod {
         if s.episode>0{
             event.forward=0.0;event.strafe=0.0;event.jump=false;event.sprint=false;
             event.forward_key=false;event.backward_key=false;event.left_key=false;event.right_key=false;
-        }else if s.motion&&s.has(15){
+        }else if s.has(15){
             let t=CLIENT_TICKS.load(std::sync::atomic::Ordering::Relaxed);
             if t%101<4{event.strafe=0.7;}
         }
     }
     fn camera_shake(&self,_host:&dyn ClientHost,event:&mut CameraShakeEvent<'_>){
         let Some(s)=client()else{return;};
-        if !s.motion{return;}
         let t=CLIENT_TICKS.load(std::sync::atomic::Ordering::Relaxed) as f32+event.partial;
         if s.has(26){event.shake.roll+=7.0;}
         if s.has(17){event.shake.yaw+=(t*0.8).sin()*0.5;event.shake.pitch+=(t*1.1).cos()*0.5;}
-        if s.has(23)&&((t as u32)%301)<6{event.shake.yaw+=(t*0.5).sin()*3.0;}
-        if s.has(24)&&((t as u32)%1600)<160{event.shake.roll+=(t*0.06).sin()*8.0;}
+        if s.has(23)&&((t as u32)%301)<6{event.shake.yaw+=(t*0.5).sin()*1.5;}
+        if s.motion&&s.has(24)&&((t as u32)%1600)<160{event.shake.roll+=(t*0.06).sin()*8.0;}
     }
     fn render_arm(&self,_host:&dyn ClientHost,event:&mut RenderArmEvent<'_>)->Flow{
         if event.left&&client_has(9){Flow::Cancel}else{Flow::Continue}
@@ -589,21 +638,38 @@ impl Hooks for Mod {
         let Some(s)=client()else{return;};
         let [w,h]=event.draw.size();
         if s.has(16)&&s.episode>0{event.draw.fill([0.0,0.0,w,h],0xcc101010);}
-        if !s.hud||s.has(29){return;}
-        let seconds=s.remaining/20;
-        let timer=if s.timer{format!("{:02}:{:02}",seconds/60,seconds%60)}else{if s.ru{"Выключен".into()}else{"Paused".into()}};
-        let heading=format!("{} • {}",if s.ru{"Ограничения"}else{"Challenges"},timer);
-        let mut lines=vec![heading];
-        for n in 0..30{if s.has(n){lines.push(s.title(n).to_owned());}}
-        if s.has(8)&&s.task_left>0{lines.push(task_text(&s));}
-        if s.has(14){lines.push(format!("{}: {}%",if s.ru{"Дыхание"}else{"Breath"},100-s.sprint.min(200)/2));}
-        // Fit the top-right overlay to the mobile viewport, limiting the visible list.
-        let max_rows=((h-30.0)/10.0).max(2.0) as usize;
-        if lines.len()>max_rows{let rest=lines.len()-max_rows+1;lines.truncate(max_rows-1);lines.push(format!("+{rest}"));}
-        let width=lines.iter().map(|l|event.draw.text_width(l)).fold(0.0f32,f32::max).min((w-10.0).max(40.0));
-        let x=(w-width-9.0).max(3.0);
-        event.draw.fill([x-3.0,4.0,width+6.0,lines.len() as f32*10.0+6.0],0x990c0c0c);
-        for (i,line) in lines.iter().enumerate(){event.draw.text(line,[x,7.0+i as f32*10.0],if i==0{0xffeeeeee}else{0xffcccccc},true);}
+        // Original uses a transparent top-left list at (4,4),
+        // 12px header gap, 10px rows, and a 2px gap before the timer.
+        if s.hud{
+            let count=if s.has(29){"?".to_owned()}else{s.mask.count_ones().to_string()};
+            let heading=if s.ru{"Ограничения"}else{"Disabilities"};
+            event.draw.text(heading,[4.0,4.0],0xffff5555,true);
+            event.draw.text(heading,[5.0,4.0],0xffff5555,true);
+            let heading_w=event.draw.text_width(heading)+3.0;
+            event.draw.text(&format!("({count})"),[4.0+heading_w,4.0],0xffaaaaaa,true);
+            let mut y=16.0;
+            if !s.has(29){
+                for n in 0..30{if s.has(n){
+                    event.draw.text(&format!("- {}",s.title(n)),[4.0,y],HUD_COLORS[n],true);y+=10.0;
+                }}
+            }
+            if !s.has(29)&&s.mask.count_ones()==30{
+                event.draw.text(if s.ru{"Все получены"}else{"All acquired"},[4.0,y+2.0],0xff555555,true);
+            }else if !s.timer{
+                event.draw.text(if s.ru{"Таймер выключен"}else{"Timer off"},[4.0,y+2.0],0xff555555,true);
+            }else{
+                let seconds=s.remaining/20;
+                let prefix=if s.ru{"Следующее через "}else{"Next in "};
+                event.draw.text(prefix,[4.0,y+2.0],0xffaaaaaa,true);
+                let px=4.0+event.draw.text_width(prefix);
+                event.draw.text(&format!("{}:{:02}",seconds/60,seconds%60),[px,y+2.0],0xffffffff,true);
+            }
+        }
+        // OCD is separate from the list and appears centered 68 pixels above the bottom.
+        if s.has(8)&&s.task_left>0{
+            let line=task_text(&s);let x=(w-event.draw.text_width(&line))*0.5;
+            event.draw.text(&line,[x,h-68.0],0xffffffff,true);
+        }
 
     }
 }
@@ -615,6 +681,13 @@ mod tests {
         let mut s=State::new("Tester".into(),1);let mut n=0;
         while let Some(i)=s.grant(){assert!(CONDITIONS[i].supported);n+=1;}
         assert_eq!(n,CONDITIONS.iter().filter(|c|c.supported).count());assert!(s.grant().is_none());
+    }
+    #[test] fn clock_runs_and_grants_at_the_boundary(){
+        let mut s=State::new("Tester".into(),2);s.remaining=40;
+        assert!(s.advance_clock(20).is_none());assert_eq!(s.remaining,20);
+        assert!(s.advance_clock(20).is_some());assert_eq!(s.remaining,INTERVAL);
+        assert_eq!(s.mask.count_ones(),1);
+        s.timer=false;assert!(s.advance_clock(20).is_none());assert_eq!(s.remaining,INTERVAL);
     }
     #[test] fn unsupported_is_not_enabled(){
         let mut s=State::new("Tester".into(),2);s.toggle(1);assert!(!s.has(1));s.toggle(0);assert!(s.has(0));s.toggle(0);assert!(!s.has(0));

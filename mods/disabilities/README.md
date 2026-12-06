@@ -1,12 +1,12 @@
-# Disabilities — ZRAZEFINE 0.2.0 (source only)
+# Disabilities — ZRAZEFINE 0.2.1 (source; runtime testing pending)
 
 Independent Rust adaptation of the gameplay rules in the provided Disabilities 0.5.0+26.3 JAR by OddSense (ARR). No original Java code, assets or bytecode redistributed. These are fictional game mechanics, not medical descriptions or simulations. Motion effects are opt-in, no flashing effects are included.
 
 ## Build status
-Automatic push builds are disabled by request. No compilation or device test was run for this revision. The source targets the existing experimental WASM client, not main/dev. The earlier workflow was cancelled. Build manually only when the maintainer requests it.
+Push builds are scoped to this mod branch. The previous 0.2.0 compiled and was reported to load on-device, but its timer/effects/HUD were not correct. This revision has not been tested on-device.
 
 ## Controller
-Six-row controller menu, individually toggle conditions, right-click to exclude an item from the random pool, pause/randomize timer, adjust interval, remove random/all, enable available, clear exclusions, choose RU/EN and toggle HUD/motion. State is intended to persist and synchronize via a typed attachment. A top-right HUD replaces the action-bar status. The controller cannot be intentionally scrambled by the inventory shuffle. Item operations restore the original stack on refusal where possible; full-inventory kleptomania allows a drop rather than deleting it.
+Six-row controller menu, individually toggle conditions, right-click to exclude an item from the random pool, pause/randomize timer, adjust interval, remove random/all, enable available, clear exclusions, choose RU/EN and toggle HUD/motion. State is intended to persist and synchronize via a typed attachment. The HUD now follows the Java reference's top-left, transparent colored list and separate bottom-centered OCD line. The controller cannot be intentionally scrambled by the inventory shuffle. Item operations restore the original stack on refusal where possible; full-inventory kleptomania allows a drop rather than deleting it.
 
 ## Coverage / parity audit
 All 30 original identifiers are retained. The following 29 have source implementations, not verified compatibility or exact parity:
@@ -23,11 +23,11 @@ All 30 original identifiers are retained. The following 29 have source implement
 - dyslexia: obfuscated chat; menu and all other text not yet covered
 - short: scale/reach modifiers
 - dementia: inventory shuffle; per-slot hidden-until-click visuals not yet covered
-- asthma: sprint accumulation, recovery, damage and HUD; not exact vanilla air-bubble replacement
+- asthma: 10-second drain/recovery and vanilla air supply, with underwater handoff; UI parity pending
 - cerebral_palsy: occasional movement drift; clicks not yet emulated
 - narcolepsy: temporary movement lock and dark sleep overlay
 - parkinsons: optional bounded view drift; not exact crosshair-only motion
-- pollen_allergy: flower proximity poison, radius two; not exact pollen block list
+- pollen_allergy: direct 5x5x5 flower tag scan, poison; bee proximity still pending
 - insomnia: refuse bed sleep
 - arthritis: attack/mining speed modifiers
 - brittle_bones: fall modifiers
@@ -44,3 +44,6 @@ All 30 original identifiers are retained. The following 29 have source implement
 **color_blind:** original requires a grayscale post-process for the scene; the current WASM host exposes camera, fog and draw hooks but no general post-process setter. Do not implement as gray fog or pretend an overlay changes saturation. A proper renderer capability (or a supported shader pack integration) and likely a new IPA are needed for this last feature.
 
 Remaining exact parity, API signatures and compatibility must be verified before release. A source change is not a successful build.
+
+## 0.2.1 changes
+Timer advances regardless of creative/spectator game mode, commits independently of subsequent effects, integrated client prefers newer live state over stale attachment copies. Direct transient attribute writes replace command-driven modifiers; retry every five seconds. The Java HUD geometry, names and palette were audited from the supplied JAR. Hover descriptions, full grayscale, crosshair-only drift, inventory hiding/reveal and exact visual/audio parity are still outstanding. Strong motion effects remain opt-in; no flashing. The countdown regression test is present in source but has not been executed in this session.
