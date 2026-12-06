@@ -228,6 +228,18 @@ pub fn build_with_conditions(
                 {
                     namespaces.insert(namespace.to_owned());
                 }
+                // The health catalog freezes damage types from the prepared directory before
+                // resolving the merged damage tags. Archive-only types would be absent there.
+                let damage_type = file.strip_prefix("data/")
+                    .and_then(|path| path.split_once('/'))
+                    .is_some_and(|(_, path)| path.starts_with("damage_type/") && path.ends_with(".json"));
+                if damage_type {
+                    let bytes = layer.data.read(&file).ok_or_else(|| {
+                        std::io::Error::other(format!("{}: {file}", layer.assets.id))
+                    })?;
+                    overlay.write(&file, &bytes)?;
+                    continue;
+                }
                 let is_tag = file.contains("/tags/") && file.ends_with(".json");
                 if !is_tag
                     && (file.starts_with(&declarations)
