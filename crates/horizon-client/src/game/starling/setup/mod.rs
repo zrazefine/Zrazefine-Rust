@@ -107,6 +107,19 @@ enum Action {
     Back,
     Settings,
     Diagnostics,
+    LauncherHome,
+    LauncherProfile,
+    LauncherMore,
+    LauncherFiles,
+    LauncherDownload,
+    LauncherPlay,
+    LauncherControls,
+    LauncherMods,
+    LauncherPacks,
+    LauncherLanguage,
+    LauncherAbout,
+    LauncherImport,
+    LauncherLink(u8),
     #[cfg(target_os = "android")]
     FinishOnboarding(bool),
 }
@@ -115,6 +128,12 @@ enum Action {
 pub(super) struct Setup {
     /// The saved sign-in renewed, once.
     resumed: bool,
+    pub(super) launcher_play: bool,
+    launcher_page: u8,
+    launcher_flow: bool,
+    launcher_download: bool,
+    launcher_since: Cell<Option<Instant>>,
+    launcher_buttons: std::cell::RefCell<Vec<([f32; 4], Action)>>,
     /// The Starling folder's setting opened, waiting for the player to come back from it.
     #[cfg(target_os = "android")]
     folder_asked: bool,
@@ -640,7 +659,18 @@ impl Loading {
         }
         if self.setup.offline_saved && matches!(accounts::state(), State::OfflineProfile(_)) {
             self.setup.offline_saved = false;
-            accounts::download_files();
+            if !cfg!(target_os = "ios") || self.setup.launcher_download {
+                accounts::download_files();
+            }
+        }
+        if cfg!(target_os = "ios")
+            && self.setup.launcher_flow
+            && !self.setup.launcher_download
+            && self.setup.form.is_none()
+            && !self.setup.offline_asked
+            && matches!(accounts::state(), State::SignedIn(_) | State::OfflineProfile(_))
+        {
+            self.setup.launcher_flow = false;
         }
         // The fishing's sounds, on an output of its own: the game's sounds are not there yet.
         if self.audio.is_none() && self.setup.pond.get().is_some() {
@@ -661,6 +691,9 @@ impl Loading {
         if !self.setup.resumed {
             self.setup.resumed = true;
             accounts::resume();
+        }
+        if cfg!(target_os = "ios") && self.failure.is_none() {
+            return;
         }
         // The menus in the skin the app carries: their own resources are what is missing.
         if !self.setup.skinned {
@@ -688,16 +721,22 @@ impl Loading {
         }
         if preparer::stage() == Stage::Done {
             self.setup.prepared = true;
+            self.setup.launcher_flow = false;
+            self.setup.launcher_download = false;
+            self.setup.launcher_page = 0;
             preparer::clear();
             // The game opens its sound output with the sounds just prepared.
             self.audio = None;
             match self.retry() {
-                Ok(()) => self.setup.starting = true,
+                Ok(()) => self.setup.starting = !cfg!(target_os = "ios"),
                 Err(e) => self.failure = Some(e.to_string()),
             }
             return;
         }
         if preparer::running() {
+            return;
+        }
+        if cfg!(target_os = "ios") && !self.setup.launcher_download {
             return;
         }
         match (accounts::files(), accounts::state()) {
@@ -713,6 +752,169 @@ impl Loading {
         }
     }
 
+    pub(super) fn launcher_active(&self) -> bool {
+        cfg!(target_os = "ios")
+            && !self.setup.launcher_play
+            && self.menu.pending.is_none()
+            && self.options.as_ref().is_some_and(|o| !o.offscreen)
+    }
+
+    pub(super) fn launcher_flow(&self) -> bool {
+        self.setup.launcher_flow
+    }
+
+    fn launcher_ready(&self) -> bool {
+        self.failure.is_none() && self.vanilla_root.join("horizon-resources.json").is_file()
+    }
+
+    pub(super) fn draw_launcher(&self, batch: &mut HudBatch) {
+        let atlas = self.gui.as_ref().map_or(&self.boot, |gui| &gui.atlas);
+        let mut ui = Ui::new(atlas, batch, (-1., -1.));
+        let (w, h) = (ui.w, ui.h);
+        let ru = self.settings.language.starts_with("ru");
+        let tr = |en: &'static str, ru_text: &'static str| if ru { ru_text } else { en };
+        let wide = w > h * 1.15;
+        let u = (w / if wide { 1000. } else { 390. }).min(h / if wide { 680. } else { 760. }).clamp(0.35, 3.);
+        let width = (w - 48. * u).min(if wide { 1160. * u } else { 460. * u });
+        let x = (w - width) / 2.;
+        let top = 36. * u;
+        let ink = color::hex(0x171b25, 255);
+        let muted = color::hex(0x505b70, 255);
+        let bg = color::hex(0xe4e9f4, 255);
+        let glass = color::hex(0xffffff, 170);
+        let edge = color::hex(0xffffff, 230);
+        let hits = std::cell::RefCell::new(Vec::new());
+        let now = Instant::now();
+        let since = self.setup.launcher_since.get().unwrap_or_else(|| {
+            self.setup.launcher_since.set(Some(now));
+            now
+        });
+        let elapsed = now.duration_since(since).as_secs_f32();
+        if elapsed < 1.25 {
+            ui.fill(0., 0., w, h, bg);
+            let alpha = (elapsed / 0.4).min(1.).min(((1.25 - elapsed) / 0.4).max(0.));
+            ui.text_centered(Face::Semibold, 38. * u, w / 2., h / 2. - 19. * u, color::with_alpha(ink, alpha), "ZRAZEFINE");
+            ui.finish();
+            self.setup.launcher_buttons.borrow_mut().clear();
+            return;
+        }
+
+        // Reuse the game's own panorama under the hero, instead of shipping another game image.
+        let home = self.setup.launcher_page == 0;
+        let hero_y = top + 64. * u;
+        let hero_h = if wide { 265. * u } else { 225. * u };
+        let hero_bottom = hero_y + hero_h;
+        if home && self.gui.is_some() {
+            ui.fill(0., 0., w, hero_y, bg);
+            ui.fill(0., hero_bottom, w, (h - hero_bottom).max(0.), bg);
+            ui.fill(0., hero_y, x, hero_h, bg);
+            ui.fill(x + width, hero_y, (w - x - width).max(0.), hero_h, bg);
+        } else {
+            ui.fill(0., 0., w, h, bg);
+            if home {
+                ui.rounded(x, hero_y, width, hero_h, 24. * u, color::hex(0xc0ced9, 255));
+            }
+        }
+        let button = |ui: &mut Ui, rect: [f32; 4], label: &str, action: Action, selected: bool| {
+            let [bx, by, bw, bh] = rect;
+            ui.rounded(bx, by, bw, bh, 14. * u, if selected { color::hex(0xc5d7f0, 245) } else { glass });
+            ui.border(bx, by, bw, bh, 14. * u, edge);
+            ui.text_centered(Face::Semibold, 15. * u, bx + bw / 2., by + (bh - 15. * u) / 2., ink, label);
+            hits.borrow_mut().push((rect, action));
+        };
+        ui.rounded(x, top, 48. * u, 48. * u, 14. * u, glass);
+        ui.border(x, top, 48. * u, 48. * u, 14. * u, edge);
+        ui.text_centered(Face::Semibold, 32. * u, x + 24. * u, top + 6. * u, ink, "Z");
+        ui.text(Face::Semibold, 24. * u, x + 60. * u, top + 2. * u, ink, "ZRAZEFINE");
+        ui.text(Face::Regular, 13. * u, x + 60. * u, top + 30. * u, muted, "Rust Edition");
+        button(&mut ui, [x + width - 48. * u, top, 48. * u, 48. * u], "•", Action::LauncherProfile, false);
+
+        if home {
+            let ready = self.launcher_ready();
+            let play_w = if wide { 210. * u } else { width - 24. * u };
+            let play_label = if ready { tr("Play", "Играть") } else { tr("Download", "Скачать") };
+            button(&mut ui, [x + 12. * u, hero_bottom - 62. * u, play_w, 50. * u], play_label, if ready { Action::LauncherPlay } else { Action::LauncherDownload }, false);
+            let status = if ready { tr("Ready to play", "Готово к запуску") } else { tr("Game files required", "Нужны файлы игры") };
+            let sy = hero_bottom + 10. * u;
+            if wide {
+                button(&mut ui, [x + width - 235. * u, hero_bottom - 56. * u, 223. * u, 42. * u], status, Action::LauncherFiles, false);
+            } else {
+                button(&mut ui, [x, sy, width, 38. * u], status, Action::LauncherFiles, false);
+            }
+            let mut y = sy + if wide { 0. } else { 46. * u };
+            for (title, detail, action) in [
+                (tr("Game files", "Файлы игры"), tr("Installation and status", "Установка и состояние"), Action::LauncherFiles),
+                (tr("Controls", "Управление"), tr("Touch controls and layout", "Настройки управления и кнопок"), Action::LauncherControls),
+                (tr("Settings", "Настройки"), tr("Additional options", "Дополнительные параметры"), Action::Settings),
+            ] {
+                let r = [x, y, width, 51. * u];
+                ui.rounded(x, y, width, r[3], 15. * u, glass);
+                ui.border(x, y, width, r[3], 15. * u, edge);
+                ui.text(Face::Semibold, 15. * u, x + 16. * u, y + 7. * u, ink, title);
+                ui.text(Face::Regular, 11. * u, x + 16. * u, y + 29. * u, muted, detail);
+                ui.text(Face::Semibold, 18. * u, x + width - 25. * u, y + 13. * u, muted, "›");
+                hits.borrow_mut().push((r, action));
+                y += 59. * u;
+            }
+            ui.text_centered(Face::Regular, 12. * u, w / 2., y + 3. * u, muted, "Rust Edition · 26.3");
+        } else {
+            let (title, rows): (&str, Vec<(&str, Action)>) = match self.setup.launcher_page {
+                1 => (tr("Profile", "Профиль"), vec![
+                    ("Microsoft", Action::SignIn),
+                    ("Ely.by", Action::Ely),
+                    (tr("Offline profile", "Оффлайн-профиль"), Action::Offline),
+                    (tr("Import data", "Импорт данных"), Action::LauncherImport),
+                ]),
+                2 => (tr("More", "Ещё"), vec![
+                    (tr("Mods", "Моды"), Action::LauncherMods),
+                    (tr("Resource packs", "Ресурс-паки"), Action::LauncherPacks),
+                    (tr("Language", "Язык"), Action::LauncherLanguage),
+                    (tr("Import data", "Импорт данных"), Action::LauncherImport),
+                    (tr("Diagnostics", "Диагностика"), Action::Diagnostics),
+                    (tr("About", "О приложении"), Action::LauncherAbout),
+                ]),
+                3 => (tr("Game files", "Файлы игры"), vec![
+                    (if self.launcher_ready() { tr("Play installed game", "Играть") } else { tr("Download game", "Скачать игру") }, if self.launcher_ready() { Action::LauncherPlay } else { Action::LauncherDownload }),
+                    (tr("Import prepared files", "Импорт готовых файлов"), Action::Pick),
+                    (tr("Back", "Назад"), Action::LauncherHome),
+                ]),
+                _ => (tr("About", "О приложении"), vec![
+                    ("GitHub", Action::LauncherLink(0)),
+                    ("Telegram", Action::LauncherLink(1)),
+                    ("YouTube", Action::LauncherLink(2)),
+                    (tr("Back", "Назад"), Action::LauncherMore),
+                ]),
+            };
+            let mut y = hero_y;
+            ui.text(Face::Semibold, 25. * u, x, y, ink, title);
+            y += 44. * u;
+            if self.setup.launcher_page == 1 {
+                let name = match accounts::state() {
+                    State::SignedIn(a) => a.name,
+                    State::OfflineProfile(name) => name,
+                    _ => tr("No profile selected", "Профиль не выбран").to_owned(),
+                };
+                ui.text(Face::Regular, 16. * u, x + 8. * u, y, muted, &name);
+                y += 35. * u;
+            }
+            if self.setup.launcher_page == 4 {
+                ui.text(Face::Regular, 15. * u, x + 8. * u, y, muted, option_env!("ZRAZEFINE_RELEASE_LABEL").unwrap_or("1.0.0"));
+                y += 30. * u;
+            }
+            for (label, action) in rows {
+                button(&mut ui, [x, y, width, 47. * u], label, action, false);
+                y += 55. * u;
+            }
+        }
+        let ny = h - 78. * u;
+        let nw = (width - 12. * u) / 3.;
+        for (i, (label, action)) in [(tr("Home", "Главная"), Action::LauncherHome), (tr("Profile", "Профиль"), Action::LauncherProfile), (tr("More", "Ещё"), Action::LauncherMore)].into_iter().enumerate() {
+            button(&mut ui, [x + i as f32 * (nw + 6. * u), ny, nw, 46. * u], label, action, self.setup.launcher_page == i as u8);
+        }
+        ui.finish();
+        *self.setup.launcher_buttons.borrow_mut() = hits.into_inner();
+    }
+
     pub(super) fn draw_setup(&self, batch: &mut HudBatch, failure: &str) {
         let atlas = match &self.gui {
             Some(gui) => &gui.atlas,
@@ -724,7 +926,11 @@ impl Loading {
                 return;
             }
         };
-        let step = step(&self.setup, failure);
+        let step = if self.launcher_active() && self.setup.launcher_flow && !self.setup.launcher_download {
+            account_step(&self.setup, accounts::state())
+        } else {
+            step(&self.setup, failure)
+        };
         let (title, body, note) = texts(&step);
         let mut ui = Ui::new(atlas, batch, (-1.0, -1.0));
         let (w, h) = (ui.w, ui.h);
@@ -1098,6 +1304,15 @@ impl Loading {
         let inside = |r: [f32; 4]| {
             p[0] >= r[0] && p[0] <= r[0] + r[2] && p[1] >= r[1] && p[1] <= r[1] + r[3]
         };
+        if self.launcher_active() && !self.setup.launcher_flow {
+            if touch.phase == TouchPhase::Ended {
+                let hit = self.setup.launcher_buttons.borrow().iter().find(|(r, _)| inside(*r)).map(|(_, action)| *action);
+                if let Some(action) = hit {
+                    self.setup_action(action);
+                }
+            }
+            return;
+        }
         let on_button = self
             .setup
             .buttons
@@ -1149,9 +1364,52 @@ impl Loading {
     }
     fn setup_action(&mut self, action: Action) {
         match action {
+            Action::LauncherHome => self.setup.launcher_page = 0,
+            Action::LauncherProfile => self.setup.launcher_page = 1,
+            Action::LauncherMore => self.setup.launcher_page = 2,
+            Action::LauncherFiles => self.setup.launcher_page = 3,
+            Action::LauncherAbout => self.setup.launcher_page = 4,
+            Action::LauncherPlay => {
+                if self.launcher_ready() {
+                    self.setup.launcher_play = true;
+                    self.setup.launcher_flow = false;
+                }
+            }
+            Action::LauncherDownload => {
+                if self.launcher_ready() {
+                    // Verification must not overwrite live prepared resources.
+                    self.setup.launcher_page = 3;
+                    return;
+                }
+                self.setup.launcher_download = true;
+                self.setup.launcher_flow = true;
+                self.setup.cancelled = true;
+                self.setup.prepared = false;
+                if matches!(accounts::state(), State::SignedIn(_) | State::OfflineProfile(_)) {
+                    self.setup.cancelled = false;
+                    accounts::download_files();
+                }
+            }
+            Action::LauncherControls => self.open_menu_options(horizon_client::options_ui::Page::Touch),
+            Action::LauncherMods => self.open_menu_options(horizon_client::options_ui::Page::Mods),
+            Action::LauncherPacks => self.open_menu_options(horizon_client::options_ui::Page::Packs),
+            Action::LauncherLanguage => self.open_menu_options(horizon_client::options_ui::Page::Language),
+            Action::LauncherImport => {
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                self.setup_action(Action::Horizon);
+            }
+            Action::LauncherLink(i) => {
+                let url = match i {
+                    0 => "https://github.com/zrazefine/Zrazefine-Rust",
+                    1 => "https://t.me/onetoller",
+                    _ => "https://youtube.com/@onezraze",
+                };
+                let _ = horizon_client::platform::open_link(url);
+            }
             #[cfg(target_os = "android")]
             Action::FinishOnboarding(directly) => self.finish_onboarding(directly),
             Action::Ely => {
+                if self.launcher_active() { self.setup.launcher_flow = true; }
                 self.setup.provider = Some(Kind::Ely);
                 self.setup.dismiss_signin_error = true;
                 self.setup.cancelled = true;
@@ -1170,6 +1428,7 @@ impl Loading {
                 }
             }
             Action::AccountBack => {
+                if self.launcher_active() { self.setup.launcher_flow = false; self.setup.launcher_download = false; }
                 self.setup.form = None;
                 self.setup.dismiss_signin_error = true;
                 self.setup.offline_asked = false;
@@ -1184,6 +1443,7 @@ impl Loading {
                 let _ = horizon_client::platform::open_link("https://account.ely.by/register");
             }
             Action::CancelSignIn => {
+                if self.launcher_active() { self.setup.launcher_flow = false; self.setup.launcher_download = false; }
                 accounts::cancel();
                 self.setup.cancelled = true;
                 self.setup.dismiss_signin_error = true;
@@ -1222,6 +1482,7 @@ impl Loading {
                 HORIZON_LATER.store(true, std::sync::atomic::Ordering::Relaxed);
             }
             Action::SignIn => {
+                if self.launcher_active() { self.setup.launcher_flow = true; }
                 self.setup.form = None;
                 self.setup.provider = None;
                 self.setup.dismiss_signin_error = false;
@@ -1229,13 +1490,19 @@ impl Loading {
                 self.setup.offline_asked = false;
                 accounts::sign_in();
             }
-            Action::Offline => self.setup.offline_asked = true,
+            Action::Offline => {
+                if self.launcher_active() { self.setup.launcher_flow = true; }
+                self.setup.offline_asked = true;
+            }
             Action::PlayOffline => {
                 self.setup.offline_asked = false;
                 self.setup.form = Some(Form::new(Kind::Offline));
                 self.setup.provider = Some(Kind::Offline);
             }
-            Action::NotOffline => self.setup.offline_asked = false,
+            Action::NotOffline => {
+                self.setup.offline_asked = false;
+                if self.launcher_active() { self.setup.launcher_flow = false; self.setup.launcher_download = false; }
+            }
             Action::OpenLink => {
                 if let State::Code { link, .. } = accounts::state()
                     && !horizon_client::platform::open_link(&link).unwrap_or(false)

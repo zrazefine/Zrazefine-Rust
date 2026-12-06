@@ -156,6 +156,7 @@ impl Loading {
         cfg!(any(target_os = "android", target_os = "ios"))
             && self.failure.is_none()
             && !self.setup.starting
+            && !self.launcher_active()
             && self.menu.pending.is_none()
             && self
                 .options
@@ -361,7 +362,7 @@ impl Loading {
         {
             return;
         }
-        if self.failure.is_some()
+        if (self.failure.is_some() || self.launcher_active())
             && !self.menu.options_open
             && let WindowEvent::KeyboardInput { event, .. } = &event
             && self.setup_key_event(event)
@@ -378,7 +379,7 @@ impl Loading {
         }
         // The failure screen: the setup's buttons (Android; its settings are the menu's), else a
         // tap picks the prepared resources to import.
-        if self.failure.is_some()
+        if (self.failure.is_some() || self.launcher_active())
             && !self.menu.options_open
             && let WindowEvent::Touch(touch) = &event
         {
@@ -551,6 +552,16 @@ impl Loading {
             return;
         }
         self.poll_menu_realms(event_loop);
+        if self.launcher_active() {
+            if self.launcher_flow() {
+                self.poll_setup();
+            }
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(33)));
+            return;
+        }
         if self.show_startup_console() && self.shown {
             let console_due = self
                 .menu
@@ -607,9 +618,15 @@ impl Loading {
             return;
         };
         let mut batch = HudBatch::new(size, self.settings.gui_scale_inputs());
-        if onboarding || (console && self.setup.onboarding_pending()) {
+        if self.launcher_active() && !self.menu.options_open {
+            if self.launcher_flow() {
+                self.draw_setup(&mut batch, self.failure.as_deref().unwrap_or(""));
+            } else {
+                self.draw_launcher(&mut batch);
+            }
+        } else if onboarding || (console && self.setup.onboarding_pending()) {
             self.draw_setup(&mut batch, "");
-        } else if self.failure.is_some() && self.menu.options_open {
+        } else if (self.failure.is_some() || self.launcher_active()) && self.menu.options_open {
             // The setup's settings: the menu's own screens, in the skin it put on.
             self.draw_menu(&mut batch);
         } else if let Some(failure) = &self.failure {
@@ -953,6 +970,9 @@ impl Loading {
         if self.setup.onboarding_visible() {
             return None;
         }
+        if self.launcher_active() && !matches!(&self.loaded, Some(Err(_))) {
+            return None;
+        }
         // Offscreen there is no boot renderer: the world's is built at the handoff, on the main
         // thread, from the loading renderer's device.
         let threaded = self.boot_renderer.is_some() || self.world_renderer.is_some();
@@ -1212,6 +1232,7 @@ impl ApplicationHandler for App {
                     if horizon_client::PHONE {
                         log::error!("Horizon: {e}");
                         loading.failure = Some(e.to_string());
+                        loading.setup.launcher_play = false;
                         return;
                     }
                     loading.error = Some(e);
