@@ -2352,6 +2352,8 @@ pub struct HudBatch {
     pub scale: f32,
     pub width: f32,
     pub height: f32,
+    /// Draw obfuscated glyphs for this pass, preserving the original advances.
+    pub obfuscate_text: bool,
     /// Glyph pixels to upload into the atlas before drawing.
     pub patches: Vec<crate::font::Patch>,
     /// Vertex ranges with another blend or depth/scissor state, in order.
@@ -2442,6 +2444,7 @@ impl HudBatch {
             scale: gui.scale as f32,
             width: gui.size[0] as f32,
             height: gui.size[1] as f32,
+            obfuscate_text: false,
             patches: Vec::new(),
             blends: Vec::new(),
             end_portal: EndPortalFill::default(),
@@ -2959,7 +2962,7 @@ impl HudBatch {
             };
             // Font.StringRenderOutput.accept: obfuscated characters draw a
             // random glyph of the same width each frame.
-            if object.is_none() && style.obfuscated == Some(true) && ch != ' ' {
+            if object.is_none() && (self.obfuscate_text || style.obfuscated == Some(true)) && ch != ' ' {
                 g = font.random_glyph(style, g.advance);
             }
             let c = style.color.map_or(color, |rgb| {

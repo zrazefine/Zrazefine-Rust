@@ -1712,6 +1712,14 @@ impl Audio {
             device_probe: None,
         }
     }
+    pub fn set_muted_sources(&mut self, mask: u32) {
+        let mask = mask & ((1 << 11) - 1);
+        if self.engine.muted_sources != mask {
+            self.engine.muted_sources = mask;
+            self.engine.refresh_category_volume(0, &mut self.backend);
+        }
+    }
+
     /// Sync the volume options, refreshing the categories that changed
     /// (the option sliders' `refreshCategoryVolume`).
     pub fn sync_volumes(&mut self) {

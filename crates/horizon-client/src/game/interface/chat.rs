@@ -1809,7 +1809,9 @@ impl Game<'_> {
             .map_or(0, |t| t.elapsed().as_millis() as u64);
         screen.resize(&m, &c, batch.width as i32, batch.height as i32);
         let draws = screen.draw(&m, mouse, blink, background);
+        let obfuscate = std::mem::replace(&mut batch.obfuscate_text, false);
         let tooltip = horizon_client::screen_draw::paint(batch, &self.gui.atlas, &draws);
+        batch.obfuscate_text = obfuscate;
         self.ui.chat_screen = Some(screen);
         if in_bed {
             let (w, h) = (batch.width, batch.height);

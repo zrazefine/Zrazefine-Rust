@@ -1978,6 +1978,9 @@ struct Game<'a> {
     entity_reach: f64,
     block_reach: f64,
     crosshair_offset: [f32; 2],
+    hidden_inventory_slots: u64,
+    drop_input_blocked: bool,
+    game_text_obfuscated: bool,
     client_targeting: std::cell::Cell<mod_api::ClientTargeting>,
     /// The part of a right click a guest's packet asks for (game/network/lan_actions/interaction.rs).
     guest_use: Option<GuestUse>,
@@ -4981,6 +4984,7 @@ impl Game<'_> {
     fn hud_layers(&mut self, size: [u32; 2]) -> HudBatch {
         self.input_hud_begin();
         let mut batch = HudBatch::new(size, self.settings.gui_scale_inputs());
+        batch.obfuscate_text = self.game_text_obfuscated && self.title.is_none();
         batch.glint_colour = self.pvp_glint_texel();
         // GlobalSettingsUniform's GameTime, for a resource pack's text shader.
         batch.game_time = ((self.world.game_time.rem_euclid(24000)) as f32
@@ -4994,6 +4998,7 @@ impl Game<'_> {
             self.show_calibration((w, h));
         }
         if self.screen == Screen::Win {
+            batch.obfuscate_text = false;
             let drawn = self.draw_screen_with_pre_hook(&mut batch);
             if drawn {
                 self.draw_win_screen(&mut batch);
@@ -5011,6 +5016,7 @@ impl Game<'_> {
             }
             let drawn = self.draw_screen_with_pre_hook(&mut batch);
             if drawn {
+                batch.obfuscate_text = false;
                 self.draw_options(&mut batch);
             } else {
                 self.ui.options.discard_draw();
@@ -5162,6 +5168,9 @@ impl Game<'_> {
                         right_handed: !g.settings.main_hand_left,
                         offhand: g.offhand.is_some(),
                         slots: std::array::from_fn(|i| {
+                            if g.inventory_slot_hidden(i) {
+                                return None;
+                            }
                             g.inventory[i]
                                 .as_ref()
                                 .map(|_| (f32::from(g.hotbar_pop[i]) - partial).max(0.0))
@@ -5405,6 +5414,9 @@ impl Game<'_> {
             self.screen
         };
         let menus = self.interface_area(&mut batch);
+        if matches!(self.screen, Screen::Paused | Screen::WorldOptions | Screen::DebugOptions) {
+            batch.obfuscate_text = false;
+        }
         let drawn = self.draw_screen_with_pre_hook(&mut batch);
         match screen {
             _ if !drawn => {}
@@ -11440,6 +11452,9 @@ impl<'a> Game<'a> {
             entity_reach: 3.0,
             block_reach: 4.5,
             crosshair_offset: [0.0; 2],
+            hidden_inventory_slots: 0,
+            drop_input_blocked: false,
+            game_text_obfuscated: false,
             client_targeting: Default::default(),
             guest_use: None,
             use_failed: false,

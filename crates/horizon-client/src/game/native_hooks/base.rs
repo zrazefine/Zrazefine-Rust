@@ -1209,7 +1209,9 @@ impl Game<'_> {
         draw: &mut HudBatch,
         screen: &ScreenView<'_>,
     ) {
+        let obfuscate = std::mem::replace(&mut draw.obfuscate_text, false);
         self.fire_screen_render_post(draw, screen);
+        draw.obfuscate_text = obfuscate;
     }
     /// A mouse button went down over the open screen
     /// (`ScreenEvent.MouseButtonPressed.Pre`, vanilla's

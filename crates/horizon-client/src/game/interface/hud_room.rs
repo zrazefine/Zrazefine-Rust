@@ -146,7 +146,9 @@ impl Game<'_> {
                 blend: hud_layout::Blend::Textured,
             }];
             hud_layout::paint(batch, &self.gui.atlas, &frame);
-            if let Some(stack) = self.inventory[self.selected].as_ref() {
+            if !self.inventory_slot_hidden(self.selected)
+                && let Some(stack) = self.inventory[self.selected].as_ref()
+            {
                 self.draw_item(batch, stack, x + 4.0, y + 4.0);
             }
             area.finish(batch);

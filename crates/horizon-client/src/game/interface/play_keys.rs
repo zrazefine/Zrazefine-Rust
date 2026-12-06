@@ -250,7 +250,9 @@ impl Game<'_> {
                 // handleKeybinds: the number keys select before key.drop.
                 self.select_queued_hotbar();
                 let all = drop_whole_stack(self.modifiers) || self.input_takes_stack_drop();
-                self.drop_held(all);
+                if !self.drop_input_blocked {
+                    self.drop_held(all);
+                }
             }
             KeyCode::Digit1
             | KeyCode::Digit2
