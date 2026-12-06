@@ -304,6 +304,7 @@ fn menu_items(host: &dyn ServerHost, s: &State) -> Vec<Option<ItemStack>> {
             else if s.excluded & (1<<n)!=0 { ("yellow_dye", if s.ru {"Исключено"} else {"Excluded"}) }
             else if s.has(n) { ("lime_dye", if s.ru {"Вкл."} else {"On"}) }
             else { ("red_dye", if s.ru {"Выкл."} else {"Off"}) };
+        if hidden { result[n] = item(host,icon,status); continue; }
         let suffix = if c.approximate { " ~" } else { "" };
         result[n] = item(host,icon,&format!("{}: {status}{suffix}", s.title(n)));
     }
@@ -338,7 +339,10 @@ fn refresh(host: &mut dyn ServerHost, id: u128) {
 }
 fn apply_slot(host: &mut dyn ServerHost,id:u128,slot:usize) {
     let Some(before)=snapshot(id) else {return;};
-    if slot==53 { host.close_menu(id); return; }
+    if slot==53 {
+        if let Ok(mut states)=STATES.lock(){if let Some(st)=states.get_mut(&id){st.window=None;}}
+        host.close_menu(id); return;
+    }
     let mut next=before.clone();
     match slot {
         0..=29 => next.toggle(slot),
@@ -576,8 +580,10 @@ fn tick_player(host:&mut dyn ServerHost,id:u128){
     modifiers(host,&s,previous);
     if (s.mask^old)&(1<<1)!=0{grayscale(host,&s);}
     persist(host,id,&s);
+    let menu_open=s.window.is_some();
     if let Ok(mut states)=STATES.lock(){states.insert(id,s);}
-    if granted.is_some(){refresh(host,id);}
+    // Keep the menu countdown in sync, not only when a new challenge is granted.
+    if menu_open{refresh(host,id);}
 }
 #[derive(Default)]
 struct Mod;
@@ -871,8 +877,9 @@ mod tests {
     use super::*;
     #[test] fn random_pool_excludes_pending_and_duplicates(){
         let mut s=State::new("Tester".into(),1);let mut n=0;
-        while let Some(i)=s.grant(){assert!(CONDITIONS[i].supported);n+=1;}
-        assert_eq!(n,CONDITIONS.iter().filter(|c|c.supported).count());assert!(s.grant().is_none());
+        s.excluded=1<<2;
+        while let Some(i)=s.grant(){assert!(CONDITIONS[i].supported);assert_ne!(i,2);n+=1;}
+        assert_eq!(n,CONDITIONS.iter().filter(|c|c.supported).count()-1);assert!(s.grant().is_none());assert!(!s.has(2));
     }
     #[test] fn clock_runs_and_grants_at_the_boundary(){
         let mut s=State::new("Tester".into(),2);s.remaining=40;
