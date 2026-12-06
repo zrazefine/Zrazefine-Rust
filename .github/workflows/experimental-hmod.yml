@@ -32,3 +32,51 @@ jobs:
           name: experimental-hmod-std
           path: experimental-output/horizon-wasm-std.wasm
           if-no-files-found: error
+
+  build:
+    needs: probe
+    uses: ./.github/workflows/ios.yml
+    with:
+      source_ref: ${{ github.sha }}
+      build_label: "1.0.0 Experimental WASM"
+      artifact: experimental-unsigned-base
+      deliver: true
+      retention: 7
+
+  package:
+    needs: [probe, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: experimental-hmod-std
+          path: std
+      - uses: actions/download-artifact@v4
+        with:
+          name: experimental-unsigned-base
+          path: base
+      - name: Bundle matching standard library beside the unsigned executable
+        run: |
+          python3 - <<'PY'
+          import pathlib, shutil, zipfile
+          source = pathlib.Path("base/HorizonPE-iOS-unsigned.ipa")
+          destination = pathlib.Path("ZRAZEFINE-Experimental-WASM-iOS.ipa")
+          std = pathlib.Path("std/horizon-wasm-std.wasm")
+          if std.read_bytes()[:4] != b'\x00asm':
+              raise SystemExit("Missing or invalid WASM standard library")
+          shutil.copyfile(source, destination)
+          with zipfile.ZipFile(destination, "a", compression=zipfile.ZIP_DEFLATED) as ipa:
+              assert "Payload/HorizonPE.app/HorizonPE" in ipa.namelist()
+              member = "Payload/HorizonPE.app/horizon-wasm-std.wasm"
+              assert member not in ipa.namelist()
+              ipa.write(std, member)
+          with zipfile.ZipFile(destination) as ipa:
+              assert ipa.testzip() is None
+              assert ipa.read(member) == std.read_bytes()
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ZRAZEFINE-Experimental-WASM-iOS
+          path: ZRAZEFINE-Experimental-WASM-iOS.ipa
+          retention-days: 7
+          if-no-files-found: error
