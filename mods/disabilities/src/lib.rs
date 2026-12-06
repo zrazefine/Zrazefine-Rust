@@ -85,7 +85,7 @@ struct State {
     was_crouching: bool,
     was_grounded: bool,
     episode: u32,
-    shuffle_wait: u32,
+    sleep_episode: u32,
     hidden_slots: u64,
     hidden_epoch: u32,
     hidden_items: Vec<Option<String>>,
@@ -97,7 +97,7 @@ impl State {
             elapsed: 0, rng: ((uuid ^ (uuid >> 64)) as u64) | 1, ru: false, hud: true,
             motion: false, window: None, applied: 0, cancer_loss: 0, sprint: 0,
             task: 0, task_left: 0, task_baseline: 0, task_target: 0, task_progress: 0,
-            was_crouching: false, was_grounded: true, episode: 0, shuffle_wait: 60,
+            was_crouching: false, was_grounded: true, episode: 0, sleep_episode: 0,
             hidden_slots:0,hidden_epoch:0,hidden_items:vec![None;36],excluded: 0 }
     }
     fn has(&self, n: usize) -> bool { self.mask & (1u32 << n) != 0 }
@@ -125,6 +125,14 @@ impl State {
         let n = options[self.random(options.len() as u32) as usize];
         self.mask |= 1u32 << n; Some(n)
     }
+    fn clear_inactive_state(&mut self) {
+        if !self.has(7){self.cancer_loss=0;}
+        if !self.has(8){self.task_left=0;self.task_progress=0;self.task_target=0;}
+        if !self.has(14){self.sprint=0;}
+        if !self.has(13){self.hidden_slots=0;self.hidden_items.fill(None);}
+        if !self.has(6){self.episode=0;}
+        if !self.has(16){self.sleep_episode=0;}
+    }
     fn title(&self, n: usize) -> &'static str {
         if self.ru { CONDITIONS[n].ru } else { CONDITIONS[n].en }
     }
@@ -138,6 +146,7 @@ static SAVE:AttachmentType<State>=AttachmentType{
     namespace:"disabilities",name:"state_v2",default:||State::new(String::new(),1),
     codec:Some(AttachmentCodec{
         encode:|s| Ok([
+            ("rng".into(),Tag::Long(s.rng as i64)),
             ("mask".into(),Tag::Int(s.mask as i32)),("excluded".into(),Tag::Int(s.excluded as i32)),
             ("timer".into(),Tag::Int(s.timer as i32)),("interval".into(),Tag::Int(s.interval as i32)),
             ("remaining".into(),Tag::Int(s.remaining as i32)),("ru".into(),Tag::Int(s.ru as i32)),
@@ -146,6 +155,7 @@ static SAVE:AttachmentType<State>=AttachmentType{
             ("task".into(),Tag::Int(s.task as i32)),("task_left".into(),Tag::Int(s.task_left as i32)),
             ("task_baseline".into(),Tag::Int(s.task_baseline)),("task_target".into(),Tag::Int(s.task_target as i32)),
             ("task_progress".into(),Tag::Int(s.task_progress as i32)),("episode".into(),Tag::Int(s.episode as i32)),
+            ("sleep_episode".into(),Tag::Int(s.sleep_episode as i32)),
             ("elapsed".into(),Tag::Int((s.elapsed%2_000_000_000) as i32)),
             ("hidden_slots".into(),Tag::Long(s.hidden_slots as i64)),
             ("hidden_epoch".into(),Tag::Int(s.hidden_epoch as i32))
@@ -167,7 +177,11 @@ static SAVE:AttachmentType<State>=AttachmentType{
             s.task_baseline=saved_number(data,"task_baseline",0).max(0);
             s.task_target=saved_number(data,"task_target",0).clamp(0,32) as u32;
             s.task_progress=saved_number(data,"task_progress",0).clamp(0,32) as u32;
-            s.episode=saved_number(data,"episode",0).clamp(0,200) as u32;
+            s.episode=saved_number(data,"episode",0).clamp(0,100) as u32;
+            s.sleep_episode=saved_number(data,"sleep_episode",0).clamp(0,80) as u32;
+            if !s.has(6){s.episode=0;}
+            if !s.has(16){s.sleep_episode=0;}
+            if let Some(Tag::Long(n))=data.get(&"rng".into()){s.rng=(*n as u64).max(1);}
             s.elapsed=saved_number(data,"elapsed",0).max(0) as u32;
             s.hidden_slots=match data.get(&"hidden_slots".into()){Some(Tag::Long(n))=>*n as u64&((1u64<<36)-1),_=>0};
             s.hidden_epoch=saved_number(data,"hidden_epoch",0) as u32;
@@ -236,7 +250,8 @@ fn state_for(host: &mut dyn ServerHost, uuid: u128) -> Option<State> {
     let name = player.name(host)?;
     if !valid_name(&name) { return None; }
     let mut loaded=SAVE.get_existing(host,Holder::Player(uuid)).ok().flatten().unwrap_or_else(||State::new(name.clone(),uuid));
-    loaded.name=name;loaded.rng=((uuid^(uuid>>64)) as u64)|1;
+    loaded.name=name;
+    if loaded.rng==1 {loaded.rng=((uuid^(uuid>>64)) as u64)|1;}
     // Hidden slot identities are session-local. Do not retain obsolete masks on reconnect.
     loaded.hidden_slots=0;loaded.hidden_epoch=loaded.hidden_epoch.wrapping_add(1);
     loaded.applied=0;loaded.window=None;
@@ -349,7 +364,7 @@ fn apply_slot(host: &mut dyn ServerHost,id:u128,slot:usize) {
         36 => next.timer=!next.timer,
         37 => {next.interval=next.interval.saturating_sub(1200).max(1200);next.remaining=next.interval;},
         38 => {next.interval=(next.interval+1200).min(72_000);next.remaining=next.interval;},
-        39 => {next.grant();},
+        39 => {if next.grant().is_some(){next.remaining=next.interval;}},
         40 => next.hud=!next.hud,
         41 => next.motion=!next.motion,
         42 => next.ru=!next.ru,
@@ -359,11 +374,7 @@ fn apply_slot(host: &mut dyn ServerHost,id:u128,slot:usize) {
         47 => next.excluded=0,
         _ => return,
     }
-    if !next.has(7) { next.cancer_loss=0; }
-    if !next.has(8) { next.task_left=0; }
-    if !next.has(14) { next.sprint=0; }
-    if !next.has(13){next.hidden_slots=0;next.hidden_items.fill(None);}
-    if !next.has(6)&&!next.has(16){next.episode=0;}
+    next.clear_inactive_state();
     // Save first, and let the next tick retry transient attributes if the host refused them.
     next.applied=before.applied;
     if let Ok(mut states)=STATES.lock(){states.insert(id,next.clone());}
@@ -511,12 +522,14 @@ fn tick_player(host:&mut dyn ServerHost,id:u128){
     }
     // The apparition is client-only world geometry, not an actual mob or smoke particles.
     let hungry=p.food(host).is_some_and(|f|f.level<=10);
+    s.clear_inactive_state();
+    s.episode=s.episode.saturating_sub(20);
+    s.sleep_episode=s.sleep_episode.saturating_sub(20);
     if s.has(6) && s.episode==0 && s.random(if hungry{15}else{160})==0 {
         s.episode=100;
     }
-    if s.has(16) && s.episode==0 && s.random(100)==0 {s.episode=80;}
-    if s.episode>0{
-        s.episode=s.episode.saturating_sub(20);
+    if s.has(16) && s.sleep_episode==0 && s.random(100)==0 {s.sleep_episode=80;}
+    if s.episode>0||s.sleep_episode>0{
         effect(host,&name,"slowness",2,4);
         effect(host,&name,"weakness",2,0);
     }
@@ -666,7 +679,7 @@ impl Hooks for Mod {
         if let Ok(mut states)=STATES.lock(){states.remove(&event.player);}
     }
     fn player_respawned(&self,host:&mut dyn ServerHost,event:&mut PlayerRespawnedEvent<'_>){
-        if let Some(mut s)=state_for(host,event.player){modifiers(host,&s,!s.mask);grayscale(host,&s);s.applied=s.mask;s.episode=0;persist(host,event.player,&s);if let Ok(mut states)=STATES.lock(){states.insert(event.player,s);}}
+        if let Some(mut s)=state_for(host,event.player){modifiers(host,&s,!s.mask);grayscale(host,&s);s.applied=s.mask;s.episode=0;s.sleep_episode=0;persist(host,event.player,&s);if let Ok(mut states)=STATES.lock(){states.insert(event.player,s);}}
     }
     fn can_player_sleep(&self,_host:&mut dyn ServerHost,event:&mut CanPlayerSleepEvent<'_>){
         if snapshot(event.player).is_some_and(|s|s.has(19)){*event.problem=Some("other_problem".into());}
@@ -724,7 +737,7 @@ impl Hooks for Mod {
     fn movement_input(&self,_host:&dyn ClientHost,event:&mut MovementInputEvent){
         let Some(s)=client()else{return;};
         if s.has(0){event.sprint=false;}
-        if s.episode>0{
+        if s.episode>0||s.sleep_episode>0{
             event.forward=0.0;event.strafe=0.0;event.jump=false;event.sprint=false;
             event.forward_key=false;event.backward_key=false;event.left_key=false;event.right_key=false;
         }else if s.has(15){
@@ -832,8 +845,8 @@ impl Hooks for Mod {
         let Some(s)=client()else{return;};
         let [w,h]=event.draw.size();
         // Smooth fade instead of an abrupt opaque rectangle.
-        if s.has(16)&&s.episode>0{
-            let a=((80u32.saturating_sub(s.episode).min(s.episode) as f32/20.0).clamp(0.0,1.0)*255.0) as u32;
+        if s.has(16)&&s.sleep_episode>0{
+            let a=((80u32.saturating_sub(s.sleep_episode).min(s.sleep_episode) as f32/20.0).clamp(0.0,1.0)*255.0) as u32;
             event.draw.fill([0.0,0.0,w,h],a<<24);
         }
         // Original uses a transparent top-left list at (4,4),
@@ -892,6 +905,14 @@ mod tests {
         let mut s=State::new("Tester".into(),2);
         for i in 0..30{s.toggle(i);assert!(s.has(i));}
         assert_eq!(s.mask.count_ones(),30);
+    }
+    #[test] fn removing_challenges_clears_only_their_own_state(){
+        let mut s=State::new("Tester".into(),2);
+        s.toggle(6);s.toggle(16);s.episode=100;s.sleep_episode=80;
+        s.toggle(6);s.clear_inactive_state();assert_eq!(s.episode,0);assert_eq!(s.sleep_episode,80);
+        s.toggle(16);s.clear_inactive_state();assert_eq!(s.sleep_episode,0);
+        s.toggle(8);s.task_left=600;s.task_target=4;s.task_progress=2;
+        s.toggle(8);s.clear_inactive_state();assert_eq!((s.task_left,s.task_target,s.task_progress),(0,0,0));
     }
     #[test] fn inventory_mapping(){
         assert_eq!(player_slot(None,46,9),Some(9));
