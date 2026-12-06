@@ -12,7 +12,7 @@ use mod_api::{
     AttributeModifier, AttributeOperation, ModifierLifetime,
     Identifier, ModelRef, ModelInstance, ModelBakingCompletedEvent, StandaloneModelsEvent,
     RenderLevelStage, RenderLevelStageEvent, GuiLayerPreEvent, GuiLayerPostEvent, GuiRenderPostEvent,
-    ScreenRenderPostEvent, ScreenMouseButtonPressedPreEvent, ItemTooltipEvent,
+    ScreenRenderPostEvent, ScreenMouseButtonPressedPreEvent, ItemTooltipEvent, SoundPlay, SoundSource, ModelPart,
 
 };
 use std::collections::BTreeMap;
@@ -137,6 +137,58 @@ impl State {
         if self.ru { CONDITIONS[n].ru } else { CONDITIONS[n].en }
     }
 }
+// Independent client timers, tuned to the Java 0.5.0 gameplay reference.
+#[derive(Clone,Copy)]
+struct ClientFx {
+    rng:u64, sleep:u32, move_ticks:u32, move_dir:u8, impulse:u8,
+    tremor_ticks:u32, yaw:f32, pitch:f32,
+}
+impl ClientFx {
+    fn new()->Self{Self{rng:0x8e971164b1d6a53f,sleep:0,move_ticks:0,move_dir:0,impulse:255,tremor_ticks:0,yaw:0.0,pitch:0.0}}
+    fn roll(&mut self,n:u32)->u32{
+        self.rng^=self.rng<<13;self.rng^=self.rng>>7;self.rng^=self.rng<<17;
+        (self.rng%u64::from(n.max(1))) as u32
+    }
+    fn unit(&mut self)->f32{self.roll(1<<24) as f32/(1<<24) as f32}
+    fn step(&mut self,mask:u32,playing:bool,frozen:bool)->Option<u8>{
+        let active=|i:u32|mask&(1u32<<i)!=0;
+        self.impulse=255;
+        self.move_ticks=self.move_ticks.saturating_sub(1);
+        self.sleep=self.sleep.saturating_sub(1);
+        if !active(15){self.move_ticks=0;}
+        if !active(16){self.sleep=0;}
+        else if self.sleep==0&&playing&&!frozen&&self.roll(4000)==0{self.sleep=90;}
+        let mut click=None;
+        if active(15)&&playing&&!frozen&&self.sleep==0&&self.roll(140)==0{
+            match self.roll(8) as u8{
+                a@0..=1=>click=Some(a),
+                a@2..=3=>self.impulse=a,
+                a=>{self.move_dir=a-4;self.move_ticks=10;}
+            }
+        }
+        if active(17){
+            let strong=self.tremor_ticks>0;
+            if strong{self.tremor_ticks-=1;}
+            else if self.roll(600)==0{self.tremor_ticks=80+self.roll(80);}
+            let (dx,dy,mx,my)=if strong{(3.5,2.6,12.0,9.0)}else{(0.7,0.55,10.0,7.0)};
+            let nx=self.unit()-0.5;let ny=self.unit()-0.5;
+            self.yaw=((self.yaw+nx*dx)*0.995).clamp(-mx,mx);
+            self.pitch=((self.pitch+ny*dy)*0.995).clamp(-my,my);
+        }else{
+            self.tremor_ticks=0;self.yaw*=0.8;self.pitch*=0.8;
+            if self.yaw.abs()<0.01{self.yaw=0.0;}
+            if self.pitch.abs()<0.01{self.pitch=0.0;}
+        }
+        click
+    }
+    fn sleep_alpha(&self)->f32{
+        (90u32.saturating_sub(self.sleep).min(self.sleep) as f32/20.0).clamp(0.0,1.0)
+    }
+    fn crosshair_offset(&self,height:f32,fov:f32)->[f32;2]{
+        let focal=(height*0.5)/(fov.clamp(30.0,110.0).to_radians()*0.5).tan();
+        [(self.yaw.to_radians().tan()*focal).round(),(self.pitch.to_radians().tan()*focal).round()]
+    }
+}
 // The encoded attachment survives saves/respawns and is synchronized to Horizon clients.
 // Runtime-only fields (menu id, cached name, and transient application flags) are never serialized.
 fn saved_number(data:&Compound,key:&str,default:i32)->i32 {
@@ -195,6 +247,9 @@ fn persist(host:&mut dyn ServerHost,id:u128,s:&State){
 static CLIENT:LazyLock<Mutex<Option<State>>>=LazyLock::new(||Mutex::new(None));
 static CLIENT_TICKS:std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::new(0);
 static DEAF_MUFFLE:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+static CLIENT_FX:LazyLock<Mutex<ClientFx>>=LazyLock::new(||Mutex::new(ClientFx::new()));
+static STEVE_MODEL:Mutex<Option<ModelPart>>=Mutex::new(None);
+fn client_fx()->ClientFx{CLIENT_FX.lock().map(|f|*f).unwrap_or_else(|_|ClientFx::new())}
 static SHADOW_MODEL:Mutex<Option<ModelRef>>=Mutex::new(None);
 static FIGURE_MODEL:Mutex<Option<ModelRef>>=Mutex::new(None);
 const FIGURE_PARTS:[&str;6]=["disabilities:block/figure_head","disabilities:block/figure_body","disabilities:block/figure_right_arm","disabilities:block/figure_left_arm","disabilities:block/figure_right_leg","disabilities:block/figure_left_leg"];
@@ -223,12 +278,12 @@ impl Apparition{
         if self.next(180)!=0{return;}
         let side=if self.next(2)==0{-1.0}else{1.0};
         let angle=yaw+side*(70.0+self.next(90) as f64).to_radians();
-        let range=6.0+self.next(7) as f64;
+        let range=5.0+self.next(6) as f64;
         let x=camera.position[0]-angle.sin()*range;
         let z=camera.position[2]+angle.cos()*range;
         let start=(camera.position[1]-1.62).floor() as i32;
         // Only use a position that has a floor in the current client world.
-        for dy in [0,-1,1,-2,2,-3,3]{
+        for dy in ( -8..=4).rev(){
             let y=start+dy;
             let floor=host.block_collision([x.floor() as i32,y-1,z.floor() as i32]);
             let feet=host.block_collision([x.floor() as i32,y,z.floor() as i32]);
@@ -547,8 +602,9 @@ fn tick_player(host:&mut dyn ServerHost,id:u128){
     if s.has(6) && s.episode==0 && s.random(if hungry{15}else{160})==0 {
         s.episode=100;
     }
-    if s.has(16) && s.sleep_episode==0 && s.random(100)==0 {s.sleep_episode=80;}
-    if s.episode>0||s.sleep_episode>0{
+    // Sleep is a local client effect in the Java reference, not a server status.
+    s.sleep_episode=0;
+    if s.episode>0{
         effect(host,&name,"slowness",2,4);
         effect(host,&name,"weakness",2,0);
     }
@@ -599,7 +655,7 @@ fn tick_player(host:&mut dyn ServerHost,id:u128){
             if found{effect(host,&name,"poison",5,0);}
         }
     }
-    if s.has(22) && s.random(20)==0 {
+    if s.has(22) && s.random(15)==0 {
         let slot=s.random(9) as usize;
         if let Some(p)=host.player(id){let _=p.set_selected_slot(host,slot);}
     }
@@ -744,11 +800,28 @@ impl Hooks for Mod {
         let was_deaf=DEAF_MUFFLE.swap(deaf,std::sync::atomic::Ordering::Relaxed);
         if deaf{let _=host.muffle_sounds(1.0,0.0,40,&[]);}
         else if was_deaf{let _=host.muffle_sounds(0.0,0.0,0,&[]);}
-        if state.as_ref().is_some_and(|s|s.has(15))&&host.playing(){
-            let ticks=CLIENT_TICKS.load(std::sync::atomic::Ordering::Relaxed);
-            if ticks%173==37{let _=host.click_mapping("key.use");}
-            if ticks%227==71{let _=host.click_mapping("key.attack");}
+        let mut action=None;
+        let mut phantom_sound=None;
+        if let Ok(mut fx)=CLIENT_FX.lock(){
+            if let Some(s)=state.as_ref(){
+                if !host.is_paused(){
+                    action=fx.step(s.mask,host.playing(),s.episode>0);
+                    if s.has(4)&&!deaf&&fx.roll(120)==0{
+                        let angle=fx.unit() as f64*std::f64::consts::TAU;
+                        let radius=3.0+6.0*fx.unit() as f64;
+                        let dy=2.0*fx.unit() as f64-0.5;
+                        const SOUNDS:[&str;9]=["minecraft:block.grass.step","minecraft:block.stone.step","minecraft:block.wood.step","minecraft:block.gravel.step","minecraft:entity.zombie.ambient","minecraft:entity.skeleton.ambient","minecraft:entity.spider.ambient","minecraft:entity.enderman.ambient","minecraft:entity.creeper.primed"];
+                        let group=fx.roll(10);
+                        let index=if group<4{fx.roll(4) as usize}else if group<8{4+fx.roll(4) as usize}else{8};
+                        if let Some(pos)=host.local_player().and_then(|p|p.entity().position(host)){
+                            phantom_sound=Some(SoundPlay::at(SOUNDS[index],SoundSource::Voice,[pos[0]+radius*angle.cos(),pos[1]+dy,pos[2]+radius*angle.sin()]).with_volume(0.9).with_pitch(0.9+0.2*fx.unit()));
+                        }
+                    }
+                }
+            }else{*fx=ClientFx::new();}
         }
+        if let Some(sound)=phantom_sound{let _=host.play_local_sound(&sound,0);}
+        if let Some(a)=action{let _=host.click_mapping(if a==0{"key.attack"}else{"key.use"});}
         let apparition=state.as_ref().is_some_and(|s|s.has(4));
         if let Ok(mut a)=APPARITION.lock(){a.update(host,apparition);}
         if let Ok(mut value)=CLIENT.lock(){*value=state;}
@@ -777,12 +850,16 @@ impl Hooks for Mod {
             event.forward=0.0;event.strafe=0.0;event.sprint=false;
             event.forward_key=false;event.backward_key=false;event.left_key=false;event.right_key=false;
         }
-        if s.episode>0||s.sleep_episode>0{
+        let fx=client_fx();
+        if s.episode>0||fx.sleep>0{
             event.forward=0.0;event.strafe=0.0;event.jump=false;event.sprint=false;
             event.forward_key=false;event.backward_key=false;event.left_key=false;event.right_key=false;
-        }else if s.has(15)&&!grounded_leg_lock{
-            let t=CLIENT_TICKS.load(std::sync::atomic::Ordering::Relaxed);
-            if t%101<4{event.strafe=0.7;}
+        }else if s.has(15){
+            if fx.impulse==2{event.jump=true;}
+            if fx.impulse==3{event.sneak=true;}
+            if fx.move_ticks>0&&!grounded_leg_lock{
+                match fx.move_dir{0=>event.forward_key=true,1=>event.backward_key=true,2=>event.left_key=true,_=>event.right_key=true}
+            }
         }
     }
     fn camera_shake(&self,_host:&dyn ClientHost,event:&mut CameraShakeEvent<'_>){
@@ -793,14 +870,16 @@ impl Hooks for Mod {
         if s.motion&&s.has(23)&&((t as u32)%301)<6{event.shake.yaw+=(t*0.5).sin()*1.5;}
         if s.motion&&s.has(24)&&((t as u32)%1600)<160{event.shake.roll+=(t*0.06).sin()*8.0;}
     }
-    fn render_arm(&self,_host:&dyn ClientHost,event:&mut RenderArmEvent<'_>)->Flow{
-        if event.left&&client_has(9){Flow::Cancel}else{Flow::Continue}
+    fn render_arm(&self,host:&dyn ClientHost,event:&mut RenderArmEvent<'_>)->Flow{
+        if event.left!=host.gui_options().main_hand_left&&client_has(9){Flow::Cancel}else{Flow::Continue}
     }
-    fn render_player_pre(&self,_host:&dyn ClientHost,event:&mut RenderPlayerPreEvent<'_>)->Flow{
+    fn render_player_pre(&self,host:&dyn ClientHost,event:&mut RenderPlayerPreEvent<'_>)->Flow{
         // Only our local player's challenge changes the model in this client.
         if event.who.local{
-            if client_has(9){event.hidden.hide(HumanoidPart::LeftArm);}
-            if client_has(10){event.hidden.hide(HumanoidPart::LeftLeg);}
+            if client_has(9){
+                event.hidden.hide(if host.gui_options().main_hand_left{HumanoidPart::RightArm}else{HumanoidPart::LeftArm});
+            }
+            if client_has(10){event.hidden.hide(HumanoidPart::RightLeg);}
         }
         Flow::Continue
     }
@@ -810,6 +889,7 @@ impl Hooks for Mod {
         for name in FIGURE_PARTS{event.models.push(name.into());}
     }
     fn model_baking_completed(&self,host:&mut dyn ClientHost,_:&mut ModelBakingCompletedEvent){
+        if let Ok(mut slot)=STEVE_MODEL.lock(){*slot=host.bake_layer("minecraft:player#main");}
         let assets=host.render_assets();
         if let Ok(mut slot)=SHADOW_MODEL.lock(){*slot=Identifier::parse("disabilities:block/shadow").ok().and_then(|id|assets.model(&id).ok());}
         if let Ok(mut slot)=FIGURE_MODEL.lock(){*slot=Identifier::parse("disabilities:block/figure").ok().and_then(|id|assets.model(&id).ok());}
@@ -826,6 +906,21 @@ impl Hooks for Mod {
     }
     fn render_living_pre(&self,_host:&dyn ClientHost,event:&mut RenderLivingPreEvent<'_>)->Flow{
         if !client_has(25)||event.entity.kind=="minecraft:player"{return Flow::Continue;}
+        // Use the game's own wide player layer and Steve texture when available.
+        // Fall back to the packaged independent model only if this renderer cannot resolve them.
+        if let Some(mut steve)=STEVE_MODEL.lock().ok().and_then(|p|p.clone()){
+            let swing=(event.entity.walk_position*0.6662).cos()*event.entity.walk_speed*1.4;
+            if let Some(head)=steve.get_child_mut("head"){head.x_rot=event.entity.pitch.to_radians();head.y_rot=event.entity.head_yaw.to_radians();}
+            for (name,angle) in [("right_arm",-swing),("left_arm",swing),("right_leg",swing),("left_leg",-swing)]{
+                if let Some(part)=steve.get_child_mut(name){part.x_rot=angle;}
+            }
+            event.draw.push();
+            event.draw.scale([1.0,-1.0,-1.0]);
+            event.draw.translate([0.0,-1.501,0.0]);
+            let rendered=event.draw.model_part(&steve,"entity/player/wide/steve",0xffffff);
+            event.draw.pop();
+            if rendered{return Flow::Cancel;}
+        }
         let Some(model)=FIGURE_MODEL.lock().ok().and_then(|v|*v)else{return Flow::Continue;};
         let parts=FIGURE_MODELS.lock().ok().map(|p|*p).unwrap_or([None;6]);
         event.draw.push();
@@ -854,10 +949,11 @@ impl Hooks for Mod {
     fn gui_layer_pre(&self,host:&dyn ClientHost,event:&mut GuiLayerPreEvent<'_>)->Flow{
         if event.layer!="minecraft:crosshair"||!client_has(17)||!host.camera_type().is_first_person(){return Flow::Continue;}
         let [w,h]=event.draw.size();
-        let t=CLIENT_TICKS.load(std::sync::atomic::Ordering::Relaxed) as f32;
-        let x=(w*0.5+(t*0.79).sin()*4.0).round()-7.0;
-        let y=(h*0.5+(t*1.11).cos()*4.0).round()-7.0;
-        if event.draw.sprite("disabilities:gui/crosshair",[0.0,0.0,15.0,15.0],[x,y,15.0,15.0],None){Flow::Cancel}else{Flow::Continue}
+        let [dx,dy]=client_fx().crosshair_offset(h,host.graphics_options().fov);
+        let x=(w*0.5).floor()+dx-7.0;
+        let y=(h*0.5).floor()+dy-7.0;
+        if event.draw.sprite("hud/crosshair",[0.0,0.0,15.0,15.0],[x,y,15.0,15.0],None)
+            ||event.draw.sprite("disabilities:gui/crosshair",[0.0,0.0,15.0,15.0],[x,y,15.0,15.0],None){Flow::Cancel}else{Flow::Continue}
     }
     fn screen_render_post(&self,host:&dyn ClientHost,event:&mut ScreenRenderPostEvent<'_>){
         let Some(s)=client()else{return;};
@@ -906,8 +1002,8 @@ impl Hooks for Mod {
         let Some(s)=client()else{return;};
         let [w,h]=event.draw.size();
         // Smooth fade instead of an abrupt opaque rectangle.
-        if s.has(16)&&s.sleep_episode>0{
-            let a=((80u32.saturating_sub(s.sleep_episode).min(s.sleep_episode) as f32/20.0).clamp(0.0,1.0)*255.0) as u32;
+        if s.has(16)&&client_fx().sleep>0{
+            let a=(client_fx().sleep_alpha()*255.0) as u32;
             event.draw.fill([0.0,0.0,w,h],a<<24);
         }
         // Original uses a transparent top-left list at (4,4),
@@ -998,6 +1094,17 @@ mod tests {
         s.ru=true;
         let ru=task_segments(&s);
         assert!(ru[3].0.contains("5с"));
+    }
+    #[test] fn client_timing_and_projection_are_bounded(){
+        let mut f=ClientFx::new();
+        f.sleep=90;assert_eq!(f.sleep_alpha(),0.0);
+        f.sleep=70;assert_eq!(f.sleep_alpha(),1.0);
+        f.sleep=10;assert_eq!(f.sleep_alpha(),0.5);
+        f.yaw=5.0;f.pitch=-3.0;
+        let a=f.crosshair_offset(200.0,70.0);
+        assert!(a[0]>0.0&&a[1]<0.0);
+        for _ in 0..10000{f.step(1<<17,true,false);assert!(f.yaw.abs()<=12.0&&f.pitch.abs()<=9.0);}
+        f.step(0,true,false);assert_eq!(f.sleep,0);
     }
     #[test] fn inventory_mapping(){
         assert_eq!(player_slot(None,46,9),Some(9));
