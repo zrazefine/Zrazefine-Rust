@@ -389,15 +389,15 @@ fn texts(step: &Step) -> (&'static str, String, Option<String>) {
         }
         #[cfg(target_os = "ios")]
         Step::Horizon(false) => (
-            "Coming from Horizon?",
-            "Bring the worlds and resource packs of Horizon's iOS app over. In the Files sheet that \
-             opens, go to On My iPhone (or iPad), then Horizon, and tap Open."
+            "Import existing data?",
+            "Copy worlds and resource packs from your previous app. In Files, choose On My iPhone \
+             (or iPad), select the previous app's folder, and tap Open."
                 .into(),
-            Some("They are copied: Horizon keeps its own.".into()),
+            Some("Your original files will remain unchanged.".into()),
         ),
         #[cfg(target_os = "ios")]
         Step::Horizon(true) => (
-            "Coming from Horizon?",
+            "Importing data",
             "Your worlds and resource packs are on their way: the note at the top says what each \
              one added. Tap Next when they are in."
                 .into(),
@@ -570,6 +570,7 @@ fn buttons(step: &Step) -> Vec<(String, Action)> {
             (tr("back"), Action::AccountBack),
             (tr("setup.offline_title"), Action::Offline),
         ],
+        step if waiting(step) && cfg!(target_os = "ios") => Vec::new(),
         step if waiting(step) => vec![
             #[cfg(not(target_os = "ios"))]
             literal("Go fishing", Action::Fish),

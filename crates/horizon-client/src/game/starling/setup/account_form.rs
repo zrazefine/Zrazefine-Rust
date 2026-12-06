@@ -216,7 +216,13 @@ impl Form {
     ) {
         let w = ui.w;
         let cw = (w - 32.).min(520.);
-        let ch = if self.kind == Kind::Ely { 352. } else { 206. };
+        let ch = if self.kind == Kind::Ely {
+            352.
+        } else if cfg!(target_os = "ios") {
+            162.
+        } else {
+            206.
+        };
         let x = (w - cw) / 2.;
         let y = ((available_h - ch) / 2.).max(8.);
         let inner = cw - 32.;
