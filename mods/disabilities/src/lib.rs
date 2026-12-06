@@ -12,7 +12,7 @@ use mod_api::{
     AttributeModifier, AttributeOperation, ModifierLifetime,
     Identifier, ModelRef, ModelInstance, ModelBakingCompletedEvent, StandaloneModelsEvent,
     RenderLevelStage, RenderLevelStageEvent, GuiLayerPreEvent, GuiLayerPostEvent, GuiRenderPostEvent,
-    ScreenRenderPostEvent, ScreenMouseButtonPressedPreEvent, ItemTooltipEvent, MusicEvent,
+    ScreenRenderPostEvent, ScreenMouseButtonPressedPreEvent, ItemTooltipEvent,
 
 };
 use std::collections::BTreeMap;
@@ -194,6 +194,7 @@ fn persist(host:&mut dyn ServerHost,id:u128,s:&State){
 }
 static CLIENT:LazyLock<Mutex<Option<State>>>=LazyLock::new(||Mutex::new(None));
 static CLIENT_TICKS:std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::new(0);
+static DEAF_MUFFLE:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
 static SHADOW_MODEL:Mutex<Option<ModelRef>>=Mutex::new(None);
 static FIGURE_MODEL:Mutex<Option<ModelRef>>=Mutex::new(None);
 const FIGURE_PARTS:[&str;6]=["disabilities:block/figure_head","disabilities:block/figure_body","disabilities:block/figure_right_arm","disabilities:block/figure_left_arm","disabilities:block/figure_right_leg","disabilities:block/figure_left_leg"];
@@ -738,6 +739,11 @@ impl Hooks for Mod {
         if let Some(s)=state.as_ref(){
             if let Some(slot)=host.local_player().and_then(|p|p.selected_slot(host)){reveal_client(s,slot);}
         }else if let Ok(mut r)=REVEALED.lock(){*r=(0,0);}
+        // Refresh the mixer-wide mute: this also covers UI, already-playing sounds and music.
+        let deaf=state.as_ref().is_some_and(|s|s.has(2));
+        let was_deaf=DEAF_MUFFLE.swap(deaf,std::sync::atomic::Ordering::Relaxed);
+        if deaf{let _=host.muffle_sounds(1.0,0.0,40,&[]);}
+        else if was_deaf{let _=host.muffle_sounds(0.0,0.0,0,&[]);}
         if state.as_ref().is_some_and(|s|s.has(15))&&host.playing(){
             let ticks=CLIENT_TICKS.load(std::sync::atomic::Ordering::Relaxed);
             if ticks%173==37{let _=host.click_mapping("key.use");}
@@ -753,9 +759,6 @@ impl Hooks for Mod {
     fn play_level_sound_at_entity(&self,host:HostSide<'_>,_:&mut PlayLevelSoundAtEntityEvent<'_>)->Flow{
         if matches!(host,HostSide::Client(_))&&client_has(2){Flow::Cancel}else{Flow::Continue}
     }
-    fn music(&self,_host:&dyn ClientHost,event:&mut MusicEvent<'_>){
-        if client_has(2){*event.volume=0.0;}
-    }
     fn item_tooltip(&self,host:&dyn ClientHost,event:&mut ItemTooltipEvent<'_>){
         if client_has(11)&&event.stack.item().id(host)!="disabilities:controller"{
             for (line,_) in event.lines.iter_mut(){line.style.obfuscated=Some(true);}
@@ -769,14 +772,15 @@ impl Hooks for Mod {
         let Some(s)=client()else{return;};
         if s.has(0){event.sprint=false;}
         // A missing leg is a hopping challenge rather than a total movement lock.
-        if s.has(10)&&!event.jump&&_host.local_player().is_some_and(|p|p.entity().on_ground(_host)==Some(true)){
+        let grounded_leg_lock=s.has(10)&&!event.jump&&_host.local_player().is_some_and(|p|p.entity().on_ground(_host)==Some(true));
+        if grounded_leg_lock{
             event.forward=0.0;event.strafe=0.0;event.sprint=false;
             event.forward_key=false;event.backward_key=false;event.left_key=false;event.right_key=false;
         }
         if s.episode>0||s.sleep_episode>0{
             event.forward=0.0;event.strafe=0.0;event.jump=false;event.sprint=false;
             event.forward_key=false;event.backward_key=false;event.left_key=false;event.right_key=false;
-        }else if s.has(15){
+        }else if s.has(15)&&!grounded_leg_lock{
             let t=CLIENT_TICKS.load(std::sync::atomic::Ordering::Relaxed);
             if t%101<4{event.strafe=0.7;}
         }
@@ -784,9 +788,9 @@ impl Hooks for Mod {
     fn camera_shake(&self,_host:&dyn ClientHost,event:&mut CameraShakeEvent<'_>){
         let Some(s)=client()else{return;};
         let t=CLIENT_TICKS.load(std::sync::atomic::Ordering::Relaxed) as f32+event.partial;
-        if s.has(26){event.shake.roll+=7.0;}
+        if s.motion&&s.has(26){event.shake.roll+=7.0;}
         // Parkinson's affects the crosshair rather than turning the camera.
-        if s.has(23)&&((t as u32)%301)<6{event.shake.yaw+=(t*0.5).sin()*1.5;}
+        if s.motion&&s.has(23)&&((t as u32)%301)<6{event.shake.yaw+=(t*0.5).sin()*1.5;}
         if s.motion&&s.has(24)&&((t as u32)%1600)<160{event.shake.roll+=(t*0.06).sin()*8.0;}
     }
     fn render_arm(&self,_host:&dyn ClientHost,event:&mut RenderArmEvent<'_>)->Flow{
