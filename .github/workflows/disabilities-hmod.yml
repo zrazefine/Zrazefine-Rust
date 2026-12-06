@@ -37,7 +37,8 @@ jobs:
           mapping = between("fn player_slot(", "fn inventory_boxes(")
           colors = between("fn hud_color(", "fn sugar_damage(")
           tests = s[s.index("#[cfg(test)]\nmod tests"): ]
-          Path("/tmp/disabilities_logic_tests.rs").write_text(state + mapping + colors + tests)
+          tasks = between("fn task_segments(", "fn task_stat(")
+          Path("/tmp/disabilities_logic_tests.rs").write_text(state + mapping + colors + tasks + tests)
           PY
           rustc --edition=2024 --test /tmp/disabilities_logic_tests.rs -o /tmp/disabilities_logic_tests
           /tmp/disabilities_logic_tests
