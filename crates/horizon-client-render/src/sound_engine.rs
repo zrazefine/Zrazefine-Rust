@@ -1063,6 +1063,7 @@ pub struct SoundEngine {
     /// `instanceBySource`.
     instance_by_source: Vec<(usize, InstanceId)>,
     gain_by_source: [f32; 11],
+    pub(crate) muted_sources: u32,
     ticking: Vec<InstanceId>,
     live_scratch: Vec<(u64, ChannelId)>,
     mapped_scratch: Vec<u64>,
@@ -1110,6 +1111,7 @@ impl SoundEngine {
             next_handle: 1,
             instance_by_source: Vec::new(),
             gain_by_source: [1.0; 11],
+            muted_sources: 0,
             ticking: Vec::new(),
             live_scratch: Vec::new(),
             mapped_scratch: Vec::new(),
@@ -1249,6 +1251,9 @@ impl SoundEngine {
     }
     /// `calculateVolume(volume, source)`.
     pub fn calculate_volume(&self, volume: f32, source: usize) -> f32 {
+        if self.muted_sources & (1 << source) != 0 {
+            return 0.0;
+        }
         volume.clamp(0.0, 1.0)
             * self.final_source_volume(source).clamp(0.0, 1.0)
             * self.gain_by_source[source]

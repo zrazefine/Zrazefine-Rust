@@ -130,4 +130,24 @@ pub trait ClientViewClientHost {
     /// not change server reach checks or attack cooldowns. None clears an entity override.
     #[access(WorldOnly)]
     fn set_targeting(&self, targeting: ClientTargeting) -> bool;
+    /// Offset the local pick ray and the crosshair (including its attack indicator)
+    /// in degrees, relative to the camera or the touch ray. Zero restores centered aim.
+    #[access(WorldOnly)]
+    fn set_crosshair_offset(&mut self, yaw: f32, pitch: f32) -> bool;
+    /// Hide or reveal player storage and hotbar slots for rendering. Bits 0..35 are
+    /// inventory indices. A click reveals its slot. Reveal takes priority over hide.
+    #[access(WorldOnly)]
+    fn update_hidden_inventory_slots(&mut self, hide: u64, reveal: u64);
+    /// Prevent local drop inputs, including throwing a stack outside a menu.
+    #[access(WorldOnly)]
+    fn set_drop_input_blocked(&mut self, blocked: bool);
+    /// Allow the local player's normal sprint input while the blindness effect is active.
+    #[access(WorldOnly)]
+    fn set_blindness_sprint_allowed(&mut self, allowed: bool);
+    /// Draw in-game text with obfuscated glyphs. Settings and chat input stay readable.
+    #[access(WorldOnly)]
+    fn set_game_text_obfuscated(&mut self, enabled: bool);
+    /// Mute sound categories by their SoundSource index, independently of user volume settings.
+    #[access(WorldOnly)]
+    fn set_muted_sound_sources(&mut self, mask: u32);
 }

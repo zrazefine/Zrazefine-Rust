@@ -369,7 +369,9 @@ impl Game<'_> {
                 self.draw_slot_item(batch, drag.as_ref(), c, &self.inventory[c], x, y);
                 if over {
                     self.draw_slot_highlight(batch, true, x, y);
-                    hovered = self.inventory[c].clone().map(|s| (s, false));
+                    if !self.inventory_slot_hidden(c) {
+                        hovered = self.inventory[c].clone().map(|s| (s, false));
+                    }
                 }
             }
             let scrollable =
@@ -432,6 +434,7 @@ impl Game<'_> {
                 let destroy = self.translate_with_fallback("inventory.binSlot", "Destroy Item");
                 self.tooltip(batch, &destroy, self.cursor.0, self.cursor.1);
             } else if let Some(slot) = self.slot_at(batch, self.cursor.0, self.cursor.1)
+                && !self.inventory_slot_hidden(slot)
                 && let Some(stack) = self.slot_view(slot)
                 && self.tooltip_with_carried(&stack)
             {

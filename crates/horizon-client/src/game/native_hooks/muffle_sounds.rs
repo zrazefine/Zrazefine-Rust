@@ -1,6 +1,10 @@
 use super::*;
 
 impl Game<'_> {
+    pub(in crate::game) fn set_muted_sound_sources(&mut self, mask: u32) {
+        self.audio.set_muted_sources(mask);
+    }
+
     /// Muffles the game's sounds for a while, as ears ringing after a close
     /// blast hear them: `amount` (0 to 1) of every sound's volume is taken
     /// away and `lowpass` (0 to 1) dulls it, from untouched to a 300 Hz

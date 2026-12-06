@@ -3,6 +3,9 @@ use super::inventory_input::drop_whole_stack;
 use super::*;
 
 impl Game<'_> {
+    pub(in crate::game) fn set_blindness_sprint_allowed(&mut self, allowed: bool) {
+        self.blindness_sprint_allowed = allowed;
+    }
     /// A key press while a world is open (keyboard or control socket). `key`
     /// is the vanilla default the pressed mapping translates to, `raw` the
     /// physical key as pressed (the same where the caller had no window key):
@@ -250,7 +253,9 @@ impl Game<'_> {
                 // handleKeybinds: the number keys select before key.drop.
                 self.select_queued_hotbar();
                 let all = drop_whole_stack(self.modifiers) || self.input_takes_stack_drop();
-                self.drop_held(all);
+                if !self.drop_input_blocked {
+                    self.drop_held(all);
+                }
             }
             KeyCode::Digit1
             | KeyCode::Digit2

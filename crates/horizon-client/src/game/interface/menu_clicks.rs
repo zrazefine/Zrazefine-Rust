@@ -18,6 +18,10 @@ impl Game<'_> {
         button: i32,
         input: horizon_client::menu::Input,
     ) -> bool {
+        use horizon_client::menu::Input;
+        if self.drop_input_blocked && (input == Input::Throw || (slot.is_none() && input == Input::Pickup)) {
+            return true;
+        }
         if let Some(slot) = slot {
             self.bedrock_for_slot(slot);
         }
@@ -118,7 +122,13 @@ impl Game<'_> {
     ) -> bool {
         use horizon_client::menu::Input;
         // BundleMouseActions.onSlotClicked: a Shift click or a swap clears the bundle's selection.
-        for &(slot, _, input) in ops {
+        for &(slot, button, input) in ops {
+            if let Some(i @ 0..36) = slot {
+                self.hidden_inventory_slots &= !(1 << i);
+            }
+            if input == Input::Swap && (0..9).contains(&button) {
+                self.hidden_inventory_slots &= !(1 << button);
+            }
             if let (Some(slot), Input::QuickMove | Input::Swap) = (slot, input) {
                 self.unselect_bundle(slot);
             }

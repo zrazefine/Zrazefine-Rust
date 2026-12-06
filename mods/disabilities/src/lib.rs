@@ -5,16 +5,17 @@ use mod_api::{
     ServerHost, ServerTickEvent, Text, UseItemEvent, LivingEntityUseItemFinishEvent,
     AttachmentCodec, AttachmentType, Compound, Holder, Tag,
     ClientHost, ClientTickPostEvent, RenderGuiPostEvent, CameraShakeEvent,
-    ClientChatReceivedEvent, PlayLevelSoundAtPositionEvent, PlayLevelSoundAtEntityEvent,
     CanPlayerSleepEvent, PlayerSwapHandsEvent, ItemTossEvent, RenderArmEvent,
     RenderPlayerPreEvent, RenderLivingPreEvent, HumanoidPart, MovementInputEvent,
     PlayerLoggedOutEvent, PlayerRespawnedEvent, LivingRef, ActiveEffect, PlayerRef, StatType,
     AttributeModifier, AttributeOperation, ModifierLifetime,
     Identifier, ModelRef, ModelInstance, ModelBakingCompletedEvent, StandaloneModelsEvent,
-    RenderLevelStage, RenderLevelStageEvent, GuiLayerPreEvent, GuiLayerPostEvent, GuiRenderPostEvent,
-    ScreenRenderPostEvent, ScreenMouseButtonPressedPreEvent, ItemTooltipEvent, SoundPlay, SoundSource, ModelPart, EffectCategory,
+    RenderLevelStage, RenderLevelStageEvent,
+    ScreenRenderPostEvent, SoundPlay, SoundSource, ModelPart, EffectCategory,
 
 };
+mod commands;
+mod run;
 use std::collections::BTreeMap;
 use std::sync::{LazyLock, Mutex};
 
@@ -64,6 +65,7 @@ const CONDITIONS: [Condition; 30] = [
 #[derive(Clone)]
 struct State {
     name: String,
+    generation: u64,
     mask: u32,
     timer: bool,
     interval: u32,
@@ -88,7 +90,7 @@ struct State {
     task_punishing:bool,
     task_penalty_ticks:u32,
     task_block:String,
-    last_health:Option<f32>,
+    network_id: Option<i32>,
     episode_guard:u32,
     asthma_damage_ticks:u32,
     cake_baseline:Option<i32>,
@@ -100,31 +102,31 @@ struct State {
     sleep_episode: u32,
     hidden_slots: u64,
     hidden_epoch: u32,
+    shuffled_slots: u64,
     hidden_items: Vec<Option<String>>,
     excluded: u32,
 }
 impl State {
     fn new(name: String, uuid: u128) -> Self {
-        Self { name, mask: 0, timer: true, interval: INTERVAL, remaining: INTERVAL,
+        Self { name, generation: 0, mask: 0, timer: true, interval: INTERVAL, remaining: INTERVAL,
             elapsed: 0, rng: ((uuid ^ (uuid >> 64)) as u64) | 1, ru: false, hud: true,
             motion: false, window: None, applied: 0, cancer_loss: 0, sprint: 0,
             task: 0, task_left: 0, task_baseline: 0, task_target: 0, task_progress: 0,
             task_cooldown:300,task_grace:0,task_violated:0,task_punishing:false,task_penalty_ticks:0,task_block:String::new(),
-            last_health:None,episode_guard:0,asthma_damage_ticks:0,cake_baseline:None,vertigo_ticks:0,vertigo_dir:1,
+            network_id:None,episode_guard:0,asthma_damage_ticks:0,cake_baseline:None,vertigo_ticks:0,vertigo_dir:1,
             was_crouching: false, was_grounded: true, episode: 0, sleep_episode: 0,
-            hidden_slots:0,hidden_epoch:0,hidden_items:vec![None;36],excluded: 0 }
+            hidden_slots:0,hidden_epoch:0,shuffled_slots:0,hidden_items:vec![None;36],excluded: 0 }
     }
     fn has(&self, n: usize) -> bool { self.mask & (1u32 << n) != 0 }
     fn toggle(&mut self, n: usize) {
         if CONDITIONS.get(n).is_some_and(|c| c.supported) { self.mask ^= 1u32 << n; }
     }
-    // Advance the actual server clock even for creative players, as in the Java run state.
-    fn advance_clock(&mut self, ticks:u32)->Option<usize>{
-        self.elapsed=self.elapsed.wrapping_add(ticks);
-        if !self.timer{return None;}
-        if self.remaining>ticks{self.remaining-=ticks;return None;}
-        self.remaining=self.interval;
-        self.grant()
+    fn remove_random(&mut self) {
+        let active: Vec<_> = (0..CONDITIONS.len()).filter(|&i| self.has(i)).collect();
+        if !active.is_empty() {
+            let i = self.random(active.len() as u32) as usize;
+            self.mask &= !(1 << active[i]);
+        }
     }
     fn random(&mut self, n: u32) -> u32 {
         self.rng ^= self.rng << 13;
@@ -230,10 +232,7 @@ impl ClientFx {
     fn sleep_alpha(&self)->f32{
         (90u32.saturating_sub(self.sleep).min(self.sleep) as f32/20.0).clamp(0.0,1.0)
     }
-    fn crosshair_offset(&self,height:f32,fov:f32)->[f32;2]{
-        let focal=(height*0.5)/(fov.clamp(30.0,110.0).to_radians()*0.5).tan();
-        [(self.yaw.to_radians().tan()*focal).round(),(self.pitch.to_radians().tan()*focal).round()]
-    }
+
 }
 // The encoded attachment survives saves/respawns and is synchronized to Horizon clients.
 // Runtime-only fields (menu id, cached name, and transient application flags) are never serialized.
@@ -244,6 +243,7 @@ static SAVE:AttachmentType<State>=AttachmentType{
     namespace:"disabilities",name:"state_v2",default:||State::new(String::new(),1),
     codec:Some(AttachmentCodec{
         encode:|s| Ok([
+            ("generation".into(),Tag::Long(s.generation as i64)),
             ("rng".into(),Tag::Long(s.rng as i64)),
             ("mask".into(),Tag::Int(s.mask as i32)),("excluded".into(),Tag::Int(s.excluded as i32)),
             ("timer".into(),Tag::Int(s.timer as i32)),("interval".into(),Tag::Int(s.interval as i32)),
@@ -258,21 +258,23 @@ static SAVE:AttachmentType<State>=AttachmentType{
             ("task_violated".into(),Tag::Int(s.task_violated as i32)),
             ("task_punishing".into(),Tag::Int(s.task_punishing as i32)),
             ("task_penalty".into(),Tag::Int(s.task_penalty_ticks as i32)),
-            ("task_block".into(),Tag::String(s.task_block.clone().into())),
+            ("task_block".into(),Tag::String(s.task_block.as_str().into())),
             ("vertigo_ticks".into(),Tag::Int(s.vertigo_ticks as i32)),
             ("vertigo_dir".into(),Tag::Int(s.vertigo_dir)),
             ("sleep_episode".into(),Tag::Int(s.sleep_episode as i32)),
             ("elapsed".into(),Tag::Int((s.elapsed%2_000_000_000) as i32)),
             ("hidden_slots".into(),Tag::Long(s.hidden_slots as i64)),
+            ("shuffled_slots".into(), Tag::Long(s.shuffled_slots as i64)),
             ("hidden_epoch".into(),Tag::Int(s.hidden_epoch as i32))
         ].into()),
         decode:|data| {
             let mut s=State::new(String::new(),1);
             let supported=CONDITIONS.iter().enumerate().fold(0u32,|mask,(i,c)|if c.supported{mask|(1<<i)}else{mask});
+            if let Some(Tag::Long(g))=data.get(&"generation".into()){s.generation=*g as u64;}
             s.mask=saved_number(data,"mask",0) as u32 & supported;
             s.excluded=saved_number(data,"excluded",0) as u32 & ((1<<30)-1);
             s.timer=saved_number(data,"timer",1)!=0;
-            s.interval=saved_number(data,"interval",INTERVAL as i32).clamp(1200,72000) as u32;
+            s.interval=saved_number(data,"interval",INTERVAL as i32).clamp(60,run::MAX_INTERVAL as i32) as u32;
             s.remaining=saved_number(data,"remaining",s.interval as i32).clamp(0,s.interval as i32) as u32;
             s.ru=saved_number(data,"ru",0)!=0;s.hud=saved_number(data,"hud",1)!=0;
             s.motion=saved_number(data,"motion",0)!=0;
@@ -288,7 +290,7 @@ static SAVE:AttachmentType<State>=AttachmentType{
             s.task_violated=saved_number(data,"task_violated",0).clamp(0,60) as u32;
             s.task_punishing=saved_number(data,"task_punishing",0)!=0;
             s.task_penalty_ticks=saved_number(data,"task_penalty",0).clamp(0,19) as u32;
-            s.task_block=match data.get(&"task_block".into()){Some(Tag::String(v))=>v.to_string(),_=>String::new()};
+            s.task_block=match data.get(&"task_block".into()){Some(Tag::String(v))=>v.to_string_lossy(),_=>String::new()};
             if s.task_block.is_empty(){s.task_block=match s.task{3=>"minecraft:stone".into(),4=>"minecraft:dirt".into(),_=>String::new()};}
             s.vertigo_ticks=saved_number(data,"vertigo_ticks",0).clamp(0,160) as u32;
             s.vertigo_dir=if saved_number(data,"vertigo_dir",1)<0{-1}else{1};
@@ -299,6 +301,7 @@ static SAVE:AttachmentType<State>=AttachmentType{
             if let Some(Tag::Long(n))=data.get(&"rng".into()){s.rng=(*n as u64).max(1);}
             s.elapsed=saved_number(data,"elapsed",0).max(0) as u32;
             s.hidden_slots=match data.get(&"hidden_slots".into()){Some(Tag::Long(n))=>*n as u64&((1u64<<36)-1),_=>0};
+            if let Some(Tag::Long(slots))=data.get(&"shuffled_slots".into()){s.shuffled_slots=*slots as u64;}
             s.hidden_epoch=saved_number(data,"hidden_epoch",0) as u32;
             Ok(s)
         },
@@ -307,9 +310,12 @@ static SAVE:AttachmentType<State>=AttachmentType{
 fn persist(host:&mut dyn ServerHost,id:u128,s:&State){
     let _=SAVE.set(host,Holder::Player(id),s.clone());
 }
+static REMOTE_MASKS:LazyLock<Mutex<BTreeMap<String,u32>>>=LazyLock::new(Default::default);
 static CLIENT:LazyLock<Mutex<Option<State>>>=LazyLock::new(||Mutex::new(None));
 static CLIENT_TICKS:std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::new(0);
-static DEAF_MUFFLE:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+static HUD_TOGGLED:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+static HAD_TREMOR:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+const PHANTOM_SOUNDS:[&str;9]=["minecraft:block.grass.step","minecraft:block.stone.step","minecraft:block.wood.step","minecraft:block.gravel.step","minecraft:entity.zombie.ambient","minecraft:entity.skeleton.ambient","minecraft:entity.spider.ambient","minecraft:entity.enderman.ambient","minecraft:entity.creeper.primed"];
 static CLIENT_FX:LazyLock<Mutex<ClientFx>>=LazyLock::new(||Mutex::new(ClientFx::new()));
 static STEVE_MODEL:Mutex<Option<ModelPart>>=Mutex::new(None);
 fn client_fx()->ClientFx{CLIENT_FX.lock().map(|f|*f).unwrap_or_else(|_|ClientFx::new())}
@@ -358,20 +364,48 @@ impl Apparition{
     }
 }
 
+fn random_word(host:&dyn ClientHost,fx:&mut ClientFx)->Option<String>{
+    // Resolve only the chosen registry key. Item names also cover block items.
+    let level=host.local_player()?.level(host)?;
+    macro_rules! pick_key { ($keys:expr)=>{{
+        let keys=$keys; keys.get(fx.roll(keys.len() as u32) as usize)?.id(host)
+    }}}
+    let group=fx.roll(6);
+    let (kind,id)=match group{
+        0=>("block",pick_key!(host.block_keys())),
+        1=>("entity",pick_key!(host.entity_type_keys())),
+        2|3=>{
+            let (registry,kind)=if group==3{("minecraft:worldgen/biome","biome")}else{("minecraft:mob_effect","effect")};
+            let ids=level.datapack_entries(host,registry).unwrap_or_default();
+            if let Some(id)=ids.get(fx.roll(ids.len() as u32) as usize){(kind,id.clone())}else{("item",pick_key!(host.item_keys()))}
+        }
+        4=>("enchantment",pick_key!(host.enchantment_keys())),
+        _=>("item",pick_key!(host.item_keys())),
+    };
+    let (ns,path)=id.split_once(':')?;
+    let key=format!("{kind}.{ns}.{}",path.replace('/',"."));
+    let word=host.translate(&key).filter(|s|s!=&key)
+        .unwrap_or_else(||path.replace(['_','/']," "));
+    let mut chars=word.trim().chars();
+    let first=chars.next()?;
+    // The host treats a leading slash as a command; registry names are chat only.
+    if first=='/' {return None;}
+    Some(first.to_uppercase().collect::<String>()+chars.as_str())
+}
 fn client()->Option<State>{CLIENT.lock().ok()?.clone()}
-fn client_has(n:usize)->bool{client().is_some_and(|s|s.has(n))}
+fn client_has(n:usize)->bool{CLIENT.lock().is_ok_and(|s|s.as_ref().is_some_and(|s|s.has(n)))}
+static LARGE_HITS: LazyLock<Mutex<BTreeMap<i32, u32>>> = LazyLock::new(Default::default);
 static STATES: LazyLock<Mutex<BTreeMap<u128, State>>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
 fn snapshot(id: u128) -> Option<State> { STATES.lock().ok()?.get(&id).cloned() }
-fn valid_name(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 16 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-}
 fn state_for(host: &mut dyn ServerHost, uuid: u128) -> Option<State> {
     if let Some(s) = snapshot(uuid) { return Some(s); }
     let player = host.player(uuid)?;
     let name = player.name(host)?;
-    if !valid_name(&name) { return None; }
     let mut loaded=SAVE.get_existing(host,Holder::Player(uuid)).ok().flatten().unwrap_or_else(||State::new(name.clone(),uuid));
     loaded.name=name;
+    loaded.network_id=Some(player.entity().id() as i32);
+    let clock = *run::CLOCK.lock().unwrap().get_or_insert_with(||run::Clock::from_player(&loaded));
+    clock.copy_to(&mut loaded);
     if loaded.rng==1 {loaded.rng=((uuid^(uuid>>64)) as u64)|1;}
     // Hidden slot identities are session-local. Do not retain obsolete masks on reconnect.
     loaded.hidden_slots=0;loaded.hidden_epoch=loaded.hidden_epoch.wrapping_add(1);
@@ -382,16 +416,14 @@ fn state_for(host: &mut dyn ServerHost, uuid: u128) -> Option<State> {
 fn say(host: &mut dyn ServerHost, id: u128, text: impl Into<String>) {
     if let Some(p) = host.player(id) { let _ = p.tell(host, Text::literal(text.into())); }
 }
-fn run(host: &mut dyn ServerHost, cmd: String) -> bool { host.commands().run_command(&cmd) }
-fn effect(host: &mut dyn ServerHost, name: &str, id: &str, seconds: u32, amplifier: u32) {
-    let Some(p)=host.players().player_by_name(name) else{return;};
+fn effect(host: &mut dyn ServerHost, p: PlayerRef, id: &str, seconds: u32, amplifier: u32) {
     let Some(key)=host.effect_key(&format!("minecraft:{id}")) else{return;};
     // Keep visual effect hidden where the original uses a hidden status.
-    let active=ActiveEffect::new(key,(seconds*20) as i32,amplifier as i32,false,false,false);
+    let shown=id!="blindness";
+    let active=ActiveEffect::new(key,(seconds*20) as i32,amplifier as i32,false,shown,shown);
     let _=LivingRef::new(p.entity()).add_effect(host,&active);
 }
-fn attr(host: &mut dyn ServerHost, name: &str, attr: &str, key: &str, amount: f64, op: &str, on: bool) {
-    let Some(p)=host.players().player_by_name(name)else{return;};
+fn attr(host: &mut dyn ServerHost, p: PlayerRef, attr: &str, key: &str, amount: f64, op: &str, on: bool) {
     let living=LivingRef::new(p.entity());
     let Ok(id)=mod_api::Identifier::from_parts("disabilities",key) else{return;};
     let attribute=format!("minecraft:{attr}");
@@ -402,31 +434,33 @@ fn attr(host: &mut dyn ServerHost, name: &str, attr: &str, key: &str, amount: f6
         let _=living.remove_attribute_modifier(host,&attribute,&id);
     }
 }
-fn grayscale(host:&mut dyn ServerHost,s:&State){
+fn grayscale(host:&mut dyn ServerHost,id:u128,s:&State){
+    let Some(p)=host.player(id) else {return};
     // Use the existing vanilla 26.3 server post-effect route. Never clear another pack's effects.
     let action=if s.has(1){"add"}else{"remove"};
-    let _=run(host,format!("posteffect {action} {} disabilities:grayscale",s.name));
+    let _=p.entity().run_command(host,&format!("posteffect {action} @s disabilities:grayscale"),mod_api::PermissionLevel::Gamemasters);
 }
-fn modifiers(host: &mut dyn ServerHost, s: &State, old: u32) {
+fn modifiers(host: &mut dyn ServerHost, id:u128, s: &State, old: u32) {
     let changed = s.mask ^ old;
-    let n = &s.name;
+    if changed == 0 {return;}
+    let Some(p)=host.player(id) else {return};
     // Original uses zero movement-speed multiplier; the modifier is transient.
-    // Remove the obsolete zero-speed modifier from older saves; the input hook handles hopping.
-    if changed & (1<<10) != 0 { attr(host,n,"movement_speed","leg",-1.0,"add_multiplied_total",false); }
+
+    if changed & (1<<10) != 0 { attr(host,p,"movement_speed","leg",-1.0,"add_multiplied_total",s.has(10)); }
     if changed & (1<<12) != 0 {
-        attr(host,n,"scale","short_scale",-0.1667,"add_value",s.has(12));
-        attr(host,n,"block_interaction_range","short_block",-0.5,"add_value",s.has(12));
-        attr(host,n,"entity_interaction_range","short_entity",-0.5,"add_value",s.has(12));
+        attr(host,p,"scale","short_scale",-0.1667,"add_value",s.has(12));
+        attr(host,p,"block_interaction_range","short_block",-0.5,"add_value",s.has(12));
+        attr(host,p,"entity_interaction_range","short_entity",-0.5,"add_value",s.has(12));
     }
     if changed & (1<<20) != 0 {
-        attr(host,n,"attack_speed","arthritis_attack",-0.4,"add_multiplied_total",s.has(20));
-        attr(host,n,"block_break_speed","arthritis_mine",-0.4,"add_multiplied_total",s.has(20));
+        attr(host,p,"attack_speed","arthritis_attack",-0.4,"add_multiplied_total",s.has(20));
+        attr(host,p,"block_break_speed","arthritis_mine",-0.4,"add_multiplied_total",s.has(20));
     }
     if changed & (1<<21) != 0 {
-        attr(host,n,"fall_damage_multiplier","brittle_mult",1.0,"add_multiplied_total",s.has(21));
-        attr(host,n,"safe_fall_distance","brittle_safe",-1.5,"add_value",s.has(21));
+        attr(host,p,"fall_damage_multiplier","brittle_mult",1.0,"add_multiplied_total",s.has(21));
+        attr(host,p,"safe_fall_distance","brittle_safe",-1.5,"add_value",s.has(21));
     }
-    if changed & (1<<7) != 0 { attr(host,n,"max_health","health_loss",-(s.cancer_loss as f64),"add_value",s.has(7)&&s.cancer_loss>0); }
+    if changed & (1<<7) != 0 { attr(host,p,"max_health","health_loss",-(s.cancer_loss as f64),"add_value",s.has(7)&&s.cancer_loss>0); }
 }
 fn item(host: &dyn ServerHost, id: &str, label: &str) -> Option<ItemStack> {
     // All labels are controlled literals (the only substitutions are booleans and integers).
@@ -483,27 +517,49 @@ fn apply_slot(host: &mut dyn ServerHost,id:u128,slot:usize) {
     let mut next=before.clone();
     match slot {
         0..=29 => next.toggle(slot),
-        36 => next.timer=!next.timer,
-        37 => {next.interval=next.interval.saturating_sub(1200).max(1200);next.remaining=next.interval;},
-        38 => {next.interval=(next.interval+1200).min(72_000);next.remaining=next.interval;},
-        39 => {if next.grant().is_some(){next.remaining=next.interval;}},
+        36..=38 => {
+            if host.player(id).and_then(|p|p.permission_level(host)).unwrap_or(0) < 2 { return; }
+            let mut clock = run::Clock::from_player(&next);
+            match slot {
+                36 => clock.enabled = !clock.enabled,
+                37 => {clock.interval = clock.interval.saturating_sub(1200).max(60);clock.remaining = clock.interval;},
+                _ => {clock.interval = (clock.interval+1200).min(run::MAX_INTERVAL);clock.remaining = clock.interval;},
+            }
+            update_clock(host,clock);
+            return;
+        },
+        39 => {next.grant();},
         40 => next.hud=!next.hud,
         41 => next.motion=!next.motion,
         42 => next.ru=!next.ru,
         44 => {next.mask=0;next.cancer_loss=0;next.task_left=0;next.sprint=0;next.episode=0;},
-        45 => {let active:Vec<_>=(0..30).filter(|&n|next.has(n)).collect();if !active.is_empty(){let i=next.random(active.len() as u32) as usize;next.mask&=!(1<<active[i]);}},
+        45 => next.remove_random(),
         46 => {for (n,c) in CONDITIONS.iter().enumerate(){if c.supported&&next.excluded&(1<<n)==0{next.mask|=1<<n;}}},
         47 => next.excluded=0,
         _ => return,
     }
+    commit_change(host,id,next,before.mask);
+}
+fn update_clock(host: &mut dyn ServerHost, clock:run::Clock) {
+    *run::CLOCK.lock().unwrap()=Some(clock);
+    run::save(host,clock);
+    for p in host.players().server_players(){
+        if let Some(mut s)=state_for(host,p.uuid()){
+            let old=s.mask;
+            clock.copy_to(&mut s);
+            commit_change(host,p.uuid(),s,old);
+        }
+    }
+}
+fn commit_change(host:&mut dyn ServerHost,id:u128, mut next: State, old:u32) {
     next.clear_inactive_state();
     // Save first, and let the next tick retry transient attributes if the host refused them.
-    next.applied=before.applied;
+    next.applied=next.mask;
     if let Ok(mut states)=STATES.lock(){states.insert(id,next.clone());}
     persist(host,id,&next);
-    modifiers(host,&next,before.mask);
-    if before.has(1)!=next.has(1){grayscale(host,&next);}
-    if before.has(14)&&!next.has(14){
+    modifiers(host,id,&next,old);
+    if (old ^ next.mask) & (1<<1) != 0{grayscale(host,id,&next);}
+    if old & (1<<14) != 0 && !next.has(14){
         if let Some(p)=host.player(id){
             let e=p.entity();
             if e.is_in_water(host)!=Some(true){let max=e.max_air_supply(host).unwrap_or(300);let _=e.set_air_supply(host,max);}
@@ -535,6 +591,10 @@ fn task_stat(host:&dyn ServerHost,p:PlayerRef,s:&State)->i32{
         4=>p.stat(host,StatType::Used,&s.task_block).unwrap_or(0),_=>0
     }
 }
+fn mine_candidate(id:&str)->bool{
+    matches!(id.strip_prefix("minecraft:"),Some("netherrack"|"dirt"|"grass_block"|"coarse_dirt"|
+        "rooted_dirt"|"sand"|"red_sand"|"gravel"|"soul_sand"|"soul_soil"|"mud"|"clay"|"moss_block"|"snow_block"))
+}
 fn assign_task(host:&dyn ServerHost,p:PlayerRef,s:&mut State)->bool{
     // Select only tasks the player can perform: block placement from carried
     // block stacks and mining from common blocks in the local loaded area.
@@ -553,8 +613,8 @@ fn assign_task(host:&dyn ServerHost,p:PlayerRef,s:&mut State)->bool{
                 }}
                 let choices:Vec<_>=counts.into_iter().filter(|(_,count)|*count>=8).collect();
                 if choices.is_empty(){continue;}
-                let (id,_)=&choices[s.random(choices.len() as u32) as usize];block=id.clone();
-                4+s.random(5)
+                let (id,have)=&choices[s.random(choices.len() as u32) as usize];block=id.clone();
+                4+s.random((have-4).min(5))
             }
             3=>{
                 let (Some(level),Some(pos))=(p.level(host),p.entity().block_position(host))else{continue;};
@@ -562,7 +622,7 @@ fn assign_task(host:&dyn ServerHost,p:PlayerRef,s:&mut State)->bool{
                 for x in -5..=5{for y in -3..=3{for z in -5..=5{
                     let Some(key)=level.block(host,[pos[0]+x,pos[1]+y,pos[2]+z])else{continue;};
                     let id=key.id(host);
-                    if matches!(id.as_str(),"minecraft:air"|"minecraft:cave_air"|"minecraft:void_air"|"minecraft:water"|"minecraft:lava"|"minecraft:bedrock"|"minecraft:barrier"|"minecraft:light"|"minecraft:nether_portal"|"minecraft:end_portal"|"minecraft:end_portal_frame"){continue;}
+                    if !mine_candidate(&id){continue;}
                     *counts.entry(id).or_default()+=1;
                 }}}
                 let choices:Vec<_>=counts.into_iter().filter(|(_,count)|*count>=6).collect();
@@ -597,14 +657,13 @@ fn offhand(host:&mut dyn ServerHost,id:u128,s:&State){
 }
 fn shuffle_inventory(host:&mut dyn ServerHost,p:PlayerRef,s:&mut State){
     let Some(slots)=p.inventory_slots(host)else{return;};
-    let selected=p.selected_slot(host).unwrap_or(0) as u32;
-    let occupied:Vec<u32>=slots.iter().filter(|(i,v)|*i<36&&*i!=selected&&v.item().id(host)!="disabilities:controller").map(|(i,_)|*i).collect();
+    let occupied:Vec<u32>=slots.iter().filter(|(i,v)|*i<36&&v.item().id(host)!="disabilities:controller").map(|(i,_)|*i).collect();
     if occupied.is_empty(){return;}
     let a=occupied[s.random(occupied.len() as u32) as usize];
     let sa=slots.iter().find(|(i,_)|*i==a).map(|(_,x)|x.clone());
     let Some(first)=sa.clone()else{return;};
     let different:Vec<_>=occupied.into_iter().filter(|i|*i!=a&&slots.iter().any(|(slot,v)|slot==i&&(!v.is_stackable_with(&first)||v.count()!=first.count()))).collect();
-    let empty:Vec<u32>=(0..36).filter(|i|*i!=selected&&!slots.iter().any(|(j,_)|j==i)).collect();
+    let empty:Vec<u32>=(0..36).filter(|i|!slots.iter().any(|(j,_)|j==i)).collect();
     let pool=if !different.is_empty()&&(empty.is_empty()||s.random(2)==0){&different}else{&empty};
     if pool.is_empty(){return;}
     let b=pool[s.random(pool.len() as u32) as usize];
@@ -613,6 +672,7 @@ fn shuffle_inventory(host:&mut dyn ServerHost,p:PlayerRef,s:&mut State){
         if p.set_inventory_slot(host,b,sa.clone()).is_err(){let _=p.set_inventory_slot(host,a,sa);}
         else{
             s.hidden_epoch=s.hidden_epoch.wrapping_add(1);
+            s.shuffled_slots=(1u64<<a)|(1u64<<b);
             for (slot,value) in [(a,sb),(b,sa)]{
                 s.hidden_items[slot as usize]=value.as_ref().map(|v|v.item().id(host));
                 if value.is_some(){s.hidden_slots|=1u64<<slot;}else{s.hidden_slots&=!(1u64<<slot);}
@@ -630,38 +690,20 @@ fn prune_hidden(host:&dyn ServerHost,p:PlayerRef,s:&mut State){
         if i==selected||current.is_none()||current!=s.hidden_items[i]{s.hidden_slots&=!(1u64<<i);s.hidden_items[i]=None;}
     }
 }
-static REVEALED:Mutex<(u32,u64)>=Mutex::new((0,0));
-static FULL_GUI_HEIGHT:std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::new(0);
-fn hidden_client(s:&State)->u64{
-    if !s.has(13){return 0;}
-    let Ok(mut r)=REVEALED.lock()else{return s.hidden_slots;};
-    if r.0!=s.hidden_epoch{*r=(s.hidden_epoch,0);}
-    s.hidden_slots&!r.1
-}
-fn reveal_client(s:&State,slot:usize){
-    if slot>=36{return;}
-    if let Ok(mut r)=REVEALED.lock(){
-        if r.0!=s.hidden_epoch{*r=(s.hidden_epoch,0);}
-        r.1|=1u64<<slot;
-    }
-}
-// The supported vanilla screen mapping is independent of panel size or mobile GUI scale.
-fn player_slot(menu:Option<&str>,total:usize,index:usize)->Option<usize>{
-    if menu.is_none()||menu==Some("inventory"){
-        return match index{9..=35=>Some(index),36..=44=>Some(index-36),_=>None};
-    }
-    let kind=menu?;
-    if !(kind.contains("generic_9x")||kind.contains("shulker_box")||kind.contains("generic_3x3")){return None;}
-    let offset=total.checked_sub(36)?;
-    let index=index.checked_sub(offset)?;
-    match index{0..=26=>Some(index+9),27..=35=>Some(index-27),_=>None}
-}
-fn inventory_boxes(host:&dyn ClientHost,kind:Option<&str>)->Vec<(usize,[f32;4])>{
-    let Some(p)=host.local_player()else{return vec![];};
-    let Some(menu)=p.container_menu(host)else{return vec![];};
-    let Some(boxes)=menu.slot_boxes(host)else{return vec![];};
-    let total=boxes.len();
-    boxes.into_iter().enumerate().filter_map(|(i,b)|Some((player_slot(kind,total,i)?,b?))).collect()
+const INVENTORY_MASK: u64 = (1 << 36) - 1;
+
+/// Keep local discoveries through repeated server snapshots. A second shuffle of the
+/// same slot can conceal it again even if its bit stayed set on the server.
+fn inventory_changes(previous: Option<&State>, current: Option<&State>) -> (u64, u64) {
+    let old = previous.filter(|s| s.has(13));
+    let new = current.filter(|s| s.has(13));
+    let before = old.map_or(0, |s| s.hidden_slots);
+    let after = new.map_or(0, |s| s.hidden_slots);
+    let reshuffled = match (old, new) {
+        (Some(a), Some(b)) if a.hidden_epoch != b.hidden_epoch => b.shuffled_slots,
+        _ => 0,
+    };
+    (after & (!before | reshuffled) & INVENTORY_MASK, before & !after & INVENTORY_MASK)
 }
 // Match the luminance of the scene post-effect for this mod's own HUD text.
 fn hud_color(argb:u32,gray:bool)->u32{
@@ -678,50 +720,45 @@ fn sugar_damage(item:&str)->u32{
         "potato"|"baked_potato"|"poisonous_potato"|"mushroom_stew"|"suspicious_stew"|"dried_kelp"=>1,_=>0
     }
 }
-fn tick_player(host:&mut dyn ServerHost,id:u128){
+fn tick_player(host:&mut dyn ServerHost,id:u128,clock:run::Clock,due:bool){
     let Some(p)=host.player(id)else{return;};
     let Some(mut s)=state_for(host,id)else{return;};
-    if !valid_name(&s.name){return;}
-    let granted=s.advance_clock(1);
-    // Keep timer and active mask authoritative even if a later effect import fails.
-    if granted.is_some()||s.elapsed%20==0{
-        if let Ok(mut states)=STATES.lock(){states.insert(id,s.clone());}
-        persist(host,id,&s);
-    }
+    clock.copy_to(&mut s);
+    s.elapsed=s.elapsed.wrapping_add(1);
+    let start_hidden=(s.hidden_slots,s.hidden_epoch);
+    let old_episode=s.episode>0;
+    let granted=if due{s.grant()}else{None};
     if let Some(n)=granted{if !s.has(29){say(host,id,format!("+ {}",s.title(n)));}}
     let entity=p.entity();
     let crouching=entity.is_crouching(host).unwrap_or(false);
     let sprinting=entity.is_sprinting(host).unwrap_or(false);
     let grounded=entity.on_ground(host).unwrap_or(true);
     let protected=p.is_creative(host)==Some(true)||p.is_spectator(host)==Some(true);
-    let name=s.name.clone();
     let old=s.applied;
     s.applied=s.mask;
     let t=s.elapsed;
     // Continuous effects expire on their own when the challenge is removed.
-    if s.has(0)&&(t%20==0||(s.mask^old)&1!=0){effect(host,&name,"blindness",2,0);}
+    if s.has(0){effect(host,p,"blindness",2,0);}
     if s.has(7) && s.random(2700)==0 {
         s.cancer_loss=(s.cancer_loss+1).min(14);
-        attr(host,&name,"max_health","health_loss",-(s.cancer_loss as f64),"add_value",true);
+        attr(host,p,"max_health","health_loss",-(s.cancer_loss as f64),"add_value",true);
     }
     // The apparition is client-only world geometry, not an actual mob or smoke particles.
     let living=LivingRef::new(entity);
     let hp=living.health(host).unwrap_or(20.0);
-    let damage=s.last_health.map_or(0.0,|previous|(previous-hp).max(0.0));
-    s.last_health=Some(hp);
+    let hits = LARGE_HITS.lock().unwrap().remove(&(entity.id() as i32)).unwrap_or(0);
     s.clear_inactive_state();
     s.episode_guard=s.episode_guard.saturating_sub(1);
     // Compare the trigger set against the original: damage, hunger or a harmful game effect.
     if hp<=0.0{s.episode=0;s.episode_guard=100;}
     else if s.has(6)&&s.episode_guard==0{
         if s.episode>0{
+            if s.episode%12==0 {let _=entity.hurt(host,"disabilities:seizure",2.0,None,None);}
             s.episode-=1;
-            if s.episode==0{s.episode_guard=20;}
-            else if !protected&&s.episode%12==0{let _=run(host,format!("damage {name} 1 minecraft:generic"));}
         }else{
             let hungry=p.food(host).is_some_and(|f|f.level<10);
-            let harmful=living.effects(host).is_some_and(|effects|effects.iter().any(|e|e.id.category(host)==Some(EffectCategory::Harmful)));
-            if (damage>4.0&&s.random(2)==0)||((hungry||harmful)&&s.random(200)==0){s.episode=80;}
+            let harmful=living.effects(host).is_some_and(|effects|effects.iter().any(|e|e.show_icon && e.id.category(host)==Some(EffectCategory::Harmful)));
+            if (0..hits).any(|_|s.random(2)==0)||((hungry||harmful)&&s.random(200)==0){s.episode=80;}
         }
     }
     s.sleep_episode=0;
@@ -735,9 +772,9 @@ fn tick_player(host:&mut dyn ServerHost,id:u128){
             let progress=if s.task==1{s.task_progress+u32::from(crouching&&!s.was_crouching)}
                 else{task_stat(host,p,&s).saturating_sub(s.task_baseline).max(0) as u32};
             let result=s.task_tick(progress);
-            if !protected&&(result==1||result==3){
-                let amount=if result==3{10}else{2};
-                let _=run(host,format!("damage {name} {amount} minecraft:generic"));
+            if result==1||result==3{
+                let (kind,amount)=if result==3{("disabilities:ocd_overdid",10.0)}else{("disabilities:ocd",2.0)};
+                let _=entity.hurt(host,kind,amount,None,None);
             }
         }
     }
@@ -753,17 +790,17 @@ fn tick_player(host:&mut dyn ServerHost,id:u128){
             else{s.sprint=s.sprint.saturating_sub(1);}
             let air=(max_air as f64*(1.0-s.sprint as f64/200.0)).round() as i32;
             let _=entity.set_air_supply(host,air);
-            if s.sprint>=200{s.asthma_damage_ticks+=1;if s.asthma_damage_ticks>=20{s.asthma_damage_ticks=0;let _=run(host,format!("damage {name} 2 minecraft:drown"));}}
+            if s.sprint>=200{s.asthma_damage_ticks+=1;if s.asthma_damage_ticks>=20{s.asthma_damage_ticks=0;let _=entity.hurt(host,"disabilities:asthma",2.0,None,None);}}
             else{s.asthma_damage_ticks=0;}
         }
     }
     if s.has(9)&&t%2==0{offhand(host,id,&s);}
     if s.has(13){
         if s.random(1200)==0{shuffle_inventory(host,p,&mut s);}
-        if s.hidden_slots!=0&&t%5==0{prune_hidden(host,p,&mut s);}
+        if s.hidden_slots!=0{prune_hidden(host,p,&mut s);}
     }else{s.hidden_slots=0;}
     s.was_grounded=grounded;
-    if s.has(18) && !protected && t%10==0 {
+    if s.has(18) && t%10==0 {
         // Read loaded blocks directly instead of recursively executing dozens of commands.
         if let (Some(level),Some(pos))=(p.level(host),entity.block_position(host)){
             let mut found=false;
@@ -774,37 +811,80 @@ fn tick_player(host:&mut dyn ServerHost,id:u128){
             }}}
             if !found{if let Some(bounds)=entity.bounding_box(host){
                 let min=bounds[0].map(|v|v-2.0);let max=bounds[1].map(|v|v+2.0);
-                found=level.entities_in(host,min,max).is_some_and(|es|es.iter().any(|e|e.kind(host).is_some_and(|k|k.id(host)=="minecraft:bee")));
+                found=level.entities_in(host,min,max).is_some_and(|es|es.iter().any(|e|e.kind(host).is_some_and(|k|k.id(host)=="minecraft:bee") && e.nbt(host).is_some_and(|data|matches!(data.get(&"HasNectar".into()),Some(Tag::Byte(1)|Tag::Int(1))))));
             }}
-            if found{effect(host,&name,"poison",5,0);}
+            if found{effect(host,p,"poison",5,0);}
         }
     }
-    if s.has(23)&&!s.has(5)&&s.random(800)==0{
-        say(host,id,if s.ru{"[Игровое ограничение] Случайный тик"}else{"[Challenge] Random tic"});
-    }
     if s.has(24)&&s.motion{
-        if s.vertigo_ticks>0{s.vertigo_ticks-=1;if t%20==0{effect(host,&name,"nausea",5,0);}}
+        if s.vertigo_ticks>0{s.vertigo_ticks-=1;effect(host,p,"nausea",5,0);}
         else if s.random(1500)==0{s.vertigo_ticks=160;s.vertigo_dir=if s.random(2)==0{-1}else{1};}
     }else{s.vertigo_ticks=0;}
     if s.has(3)||s.has(28){
         let cake=p.stat(host,StatType::Custom,"minecraft:eat_cake_slice").unwrap_or(0);
         let ate_cake=s.cake_baseline.is_some_and(|before|cake>before);
         s.cake_baseline=Some(cake);
-        if ate_cake&&!protected{
-            if s.has(28){let _=run(host,format!("damage {name} 1000 minecraft:generic"));}
-            else if s.has(3){let _=run(host,format!("damage {name} 20 minecraft:generic"));}
+        if ate_cake{
+            if s.has(3){let _=entity.hurt(host,"disabilities:diabetes",20.0,None,None);}
+            if s.has(28){let _=entity.hurt(host,"disabilities:lactose",f32::MAX,None,None);}
         }
     }else{s.cake_baseline=None;}
     // Refresh persisted/visible state after the effects and retry transient modifiers periodically.
     let previous=if t%100==0{!s.mask}else{old};
-    modifiers(host,&s,previous);
-    if (s.mask^old)&(1<<1)!=0{grayscale(host,&s);}
-    let sync=t%20==0||granted.is_some();
+    modifiers(host,id,&s,previous);
+    if (s.mask^old)&(1<<1)!=0{grayscale(host,id,&s);}
+    let sync=t%20==0||granted.is_some()||start_hidden!=(s.hidden_slots,s.hidden_epoch)||old_episode!= (s.episode>0);
     if sync{persist(host,id,&s);}
     let menu_open=sync&&s.window.is_some();
     if let Ok(mut states)=STATES.lock(){states.insert(id,s);}
     // Keep the menu countdown in sync, not only when a new challenge is granted.
     if menu_open{refresh(host,id);}
+}
+fn draw_list(host:&dyn ClientHost,draw:&mut dyn mod_api::DrawContext,s:&State,mouse:Option<[f32;2]>) {
+        if host.hud_mode()!=mod_api::HudMode::AllVisible || s.hud==HUD_TOGGLED.load(std::sync::atomic::Ordering::Relaxed){return;}
+        let mut hovered=None;
+            let count=if s.has(29){"?".to_owned()}else{s.mask.count_ones().to_string()};
+            let heading=if s.ru{"Ограничения"}else{"Disabilities"};
+            draw.text(heading,[4.0,4.0],hud_color(0xffff5555,s.has(1)),true);
+            draw.text(heading,[5.0,4.0],hud_color(0xffff5555,s.has(1)),true);
+            let heading_w=draw.text_width(heading)+3.0;
+            draw.text(&format!("({count})"),[4.0+heading_w,4.0],hud_color(0xffaaaaaa,s.has(1)),true);
+            let mut y=16.0;
+            if !s.has(29){
+                for n in 0..30{if s.has(n){
+                    let label=format!("• {}",s.title(n));
+                    draw.text(&label,[4.0,y],hud_color(HUD_COLORS[n],s.has(1)),true);
+                    if mouse.is_some_and(|[x,my]|my>=y-1.0&&my<y+9.0&&x>=4.0&&x<=4.0+draw.text_width(&label)){
+                        hovered=Some(n);
+                    }
+                    y+=10.0;
+                }}
+            }
+            if !s.has(29)&&s.mask.count_ones()==30{
+                draw.text(if s.ru{"Все получены"}else{"All acquired"},[4.0,y+2.0],hud_color(0xff555555,s.has(1)),true);
+            }else if !s.timer{
+                draw.text(if s.ru{"Таймер выключен"}else{"Timer off"},[4.0,y+2.0],hud_color(0xff555555,s.has(1)),true);
+            }else{
+                let seconds=s.remaining/20;
+                let prefix=if s.ru{"Следующее через "}else{"Next in "};
+                draw.text(prefix,[4.0,y+2.0],hud_color(0xffaaaaaa,s.has(1)),true);
+                let px=4.0+draw.text_width(prefix);
+                draw.text(&format!("{}:{:02}",seconds/60,seconds%60),[px,y+2.0],hud_color(0xffffffff,s.has(1)),true);
+            }
+
+    if let (Some(n),Some(pos))=(hovered,mouse){
+        let key=format!("disabilities.description.{}",CONDITIONS[n].id);
+        let description=host.translate(&key).unwrap_or_default();
+        let mut lines=vec![Text::literal(s.title(n))];
+        let mut line=String::new();
+        for word in description.split_whitespace(){
+            let candidate=if line.is_empty(){word.to_owned()}else{format!("{line} {word}")};
+            if draw.text_width(&candidate)>180.0&&!line.is_empty(){lines.push(Text::literal(line));line=word.to_owned();}
+            else{line=candidate;}
+        }
+        if !line.is_empty(){lines.push(Text::literal(line));}
+        let _=draw.gui_tooltip(&lines,pos);
+    }
 }
 #[derive(Default)]
 struct Mod;
@@ -819,20 +899,55 @@ impl ItemPart for Controller {
 #[mod_api::horizon_mod]
 impl Hooks for Mod {
     fn register(&self,r:&mut dyn Registrar,_:&RegistrationContext) {
+        r.register_key_mapping(mod_api::KeyRegistration::new("toggle_list","key.keyboard.5").label("key.disabilities.toggle_list"));
         let key=r.item_key("disabilities:controller");r.item_part(key,Controller);
     }
     fn player_logged_in(&self,host:&mut dyn ServerHost,event:&mut PlayerLoggedInEvent<'_>) {
-        let name=event.name.to_string();
-        if !valid_name(&name){return;}
         if let Ok(mut states)=STATES.lock(){states.remove(&event.player);}
-        if let Some(mut s)=state_for(host,event.player){modifiers(host,&s,!s.mask);grayscale(host,&s);s.applied=s.mask;persist(host,event.player,&s);if let Ok(mut states)=STATES.lock(){states.insert(event.player,s);}}
-        let _=run(host,format!("execute unless items entity {name} hotbar.* disabilities:controller unless items entity {name} inventory.* disabilities:controller unless items entity {name} weapon.offhand disabilities:controller run give {name} disabilities:controller"));
+        if let Some(mut s)=state_for(host,event.player){modifiers(host,event.player,&s,!s.mask);grayscale(host,event.player,&s);s.applied=s.mask;persist(host,event.player,&s);if let Ok(mut states)=STATES.lock(){states.insert(event.player,s);}}
+        if let Some(p) = host.player(event.player)
+            && p.inventory_slots(host).is_some_and(|slots| slots.iter().all(|(_, v)| v.item().id(host) != "disabilities:controller"))
+        {
+            let _ = p.entity().run_command(host, "give @s disabilities:controller", mod_api::PermissionLevel::Gamemasters);
+        }
     }
     fn server_tick(&self,host:&mut dyn ServerHost,event:&mut ServerTickEvent<'_>){
         if !matches!(event.phase,mod_api::ServerTickPhase::ServerTickEnd{..}){return;}
-        let mut ids:Vec<_>=STATES.lock().map(|s|s.keys().copied().collect()).unwrap_or_default();
-        for p in host.players().server_players(){if !ids.contains(&p.uuid()){ids.push(p.uuid());}}
-        for id in ids{tick_player(host,id);}
+        let players=host.players().server_players();
+        let Some(first)=players.first() else{return};
+        if run::CLOCK.lock().unwrap().is_none(){let _=state_for(host,first.uuid());}
+        let (clock,due)={
+            let mut guard=run::CLOCK.lock().unwrap();
+            let clock=guard.get_or_insert_with(Default::default);
+            let due=clock.tick(true);
+            (*clock,due)
+        };
+        if due||clock.enabled&&clock.remaining%400==0{run::save(host,clock);}
+        for p in players{tick_player(host,p.uuid(),clock,due);}
+    }
+    fn server_started(&self,host:&mut dyn ServerHost,_:&mut mod_api::ServerStartedEvent){
+        STATES.lock().unwrap().clear();
+        LARGE_HITS.lock().unwrap().clear();
+        run::load(host);
+    }
+    fn server_stopping(&self,host:&mut dyn ServerHost,_:&mut mod_api::ServerStoppingEvent){
+        let clock=*run::CLOCK.lock().unwrap();
+        if let Some(clock)=clock{run::save(host,clock);}
+        let players=STATES.lock().unwrap().clone();
+        for (id,s) in players{persist(host,id,&s);}
+    }
+    fn register_commands(&self,_:&mut dyn ServerHost,event:&mut mod_api::RegisterCommandsEvent<'_>){
+        commands::register(event);
+    }
+    fn run_mod_command(&self,host:&mut dyn ServerHost,event:&mut mod_api::RunModCommandEvent<'_>)->Flow{
+        commands::execute(host,event)
+    }
+    fn menu_closed(&self, _: &mut dyn ServerHost, event: &mut mod_api::MenuClosedEvent) {
+        if let Some(state) = STATES.lock().unwrap().get_mut(&event.uuid)
+            && state.window == Some(event.window)
+        {
+            state.window = None;
+        }
     }
     fn menu_clicked(&self,host:&mut dyn ServerHost,event:&mut MenuClickedEvent){
         if event.slot<0 || event.slot>=MENU_SLOTS as i32{return;}
@@ -870,22 +985,35 @@ impl Hooks for Mod {
         if snapshot(event.player).is_some_and(|s|s.has(5)){say(host,event.player,"Chat disabled by the active challenge.");return Flow::Cancel;}
         Flow::Continue
     }
+    fn living_damage_post(&self, _: &mut dyn mod_api::LevelRandomHost, event: &mut mod_api::LivingDamagePostEvent<'_>) {
+        if event.kind == "minecraft:player" && event.container.health_damage() > 4.0
+            && STATES.lock().unwrap().values().any(|s| s.network_id == Some(event.entity)
+                && s.has(6) && s.episode == 0 && s.episode_guard == 0)
+        {
+            let mut hits = LARGE_HITS.lock().unwrap();
+            let count = hits.entry(event.entity).or_default();
+            *count = count.saturating_add(1);
+        }
+    }
     fn living_entity_use_item_finish(&self,host:HostSide<'_>,event:&mut LivingEntityUseItemFinishEvent<'_>){
         let HostSide::Server(host)=host else{return;};
-        if event.entity.is_some(){return;}
-        let Some(p)=host.players().acting_player() else{return;};
-        let Some(name)=p.name(host) else{return;};
+        let player = match event.entity {
+            Some(id) => host.players().server_players().into_iter().find(|p| p.entity().id() as i32 == id),
+            None => host.players().acting_player(),
+        };
+        let Some(p) = player else {return};
         let Some(s)=snapshot(p.uuid()) else{return;};
         let item=event.stack.item().id(host);
-        if s.has(3){let amount=sugar_damage(item.as_ref());if amount>0{let _=run(host,format!("damage {name} {amount} minecraft:generic"));}}
-        if s.has(28)&&item.as_ref()=="minecraft:milk_bucket"{let _=run(host,format!("damage {name} 1000 minecraft:generic"));}
+        if s.has(3){let amount=sugar_damage(item.as_ref());if amount>0{let _=p.entity().hurt(host,"disabilities:diabetes",amount as f32,None,None);}}
+        if s.has(28)&&item=="minecraft:milk_bucket"{let _=p.entity().hurt(host,"disabilities:lactose",f32::MAX,None,None);}
     }
     fn player_logged_out(&self,host:&mut dyn ServerHost,event:&mut PlayerLoggedOutEvent<'_>){
         let saved=STATES.lock().ok().and_then(|mut states|states.remove(&event.player));
+        if let Some(id)=saved.as_ref().and_then(|s|s.network_id){LARGE_HITS.lock().unwrap().remove(&id);}
         if let Some(s)=saved{persist(host,event.player,&s);}
     }
     fn player_respawned(&self,host:&mut dyn ServerHost,event:&mut PlayerRespawnedEvent<'_>){
-        if let Some(mut s)=state_for(host,event.player){modifiers(host,&s,!s.mask);grayscale(host,&s);s.applied=s.mask;s.episode=0;s.sleep_episode=0;s.episode_guard=100;s.last_health=None;s.cake_baseline=None;persist(host,event.player,&s);if let Ok(mut states)=STATES.lock(){states.insert(event.player,s);}}
+        if let Some(mut s)=state_for(host,event.player){modifiers(host,event.player,&s,!s.mask);grayscale(host,event.player,&s);s.applied=s.mask;s.episode=0;s.sleep_episode=0;s.episode_guard=100;s.network_id=host.player(event.player).map(|p|p.entity().id() as i32);s.cake_baseline=None;persist(host,event.player,&s);if let Ok(mut states)=STATES.lock(){states.insert(event.player,s);}}
     }
     fn can_player_sleep(&self,_host:&mut dyn ServerHost,event:&mut CanPlayerSleepEvent<'_>){
         if snapshot(event.player).is_some_and(|s|s.has(19)){*event.problem=Some("other_problem".into());}
@@ -912,7 +1040,14 @@ impl Hooks for Mod {
         Flow::Continue
     }
     fn client_tick_post(&self,host:&mut dyn ClientHost,_:&mut ClientTickPostEvent){
-        CLIENT_TICKS.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+        let tick=CLIENT_TICKS.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+        if tick%20==0{
+            let mut masks=BTreeMap::new();
+            if let Some(list)=host.client_session().client_tab_list(){for entry in list.entries{
+                if let Ok(Some(state))=SAVE.get_existing(host,Holder::Player(entry.uuid)){masks.insert(entry.name,state.mask);}
+            }}
+            *REMOTE_MASKS.lock().unwrap()=masks;
+        }
         let state=if let Some(p)=host.local_player(){
             // The integrated server and client share the mod instance. Prefer the
             // latest authoritative state over a stale client attachment copy.
@@ -923,61 +1058,90 @@ impl Hooks for Mod {
                 (Some(a),None)=>Some(a),(None,b)=>b,
             }
         }else{None};
-        if let Some(s)=state.as_ref(){
-            if let Some(slot)=host.local_player().and_then(|p|p.selected_slot(host)){reveal_client(s,slot);}
-        }else if let Ok(mut r)=REVEALED.lock(){*r=(0,0);}
-        // Refresh the mixer-wide mute: this also covers UI, already-playing sounds and music.
-        let deaf=state.as_ref().is_some_and(|s|s.has(2));
-        let was_deaf=DEAF_MUFFLE.swap(deaf,std::sync::atomic::Ordering::Relaxed);
-        if deaf{let _=host.muffle_sounds(1.0,0.0,40,&[]);}
-        else if was_deaf{let _=host.muffle_sounds(0.0,0.0,0,&[]);}
+        if state.is_none(){HUD_TOGGLED.store(false,std::sync::atomic::Ordering::Relaxed);}
+        while host.consume_click("disabilities","toggle_list"){HUD_TOGGLED.fetch_xor(true,std::sync::atomic::Ordering::Relaxed);}
+        let (hide, mut reveal, changed) = {
+            let previous = CLIENT.lock().unwrap();
+            let (hide, reveal) = inventory_changes(previous.as_ref(), state.as_ref());
+            let changed = previous.as_ref().map_or(0, |s| s.mask) ^ state.as_ref().map_or(0, |s| s.mask);
+            (hide, reveal, changed)
+        };
+        let mask = state.as_ref().map_or(0, |s| s.mask);
+        if state.as_ref().is_some_and(|s| s.hidden_slots != 0)
+            && let Some(slot) = host.local_player().and_then(|p| p.selected_slot(host)).filter(|&i| i < 9)
+        {
+            reveal |= 1 << slot;
+        }
+        if hide != 0 || reveal != 0 {
+            host.update_hidden_inventory_slots(hide, reveal);
+        }
+        if changed & 1 != 0 {
+            host.set_blindness_sprint_allowed(mask & 1 != 0);
+        }
+        if changed & (1 << 27) != 0 {
+            host.set_drop_input_blocked(mask & (1 << 27) != 0);
+        }
+        if changed & (1 << 11) != 0 {
+            host.set_game_text_obfuscated(mask & (1 << 11) != 0);
+        }
+        if changed & (1 << 2) != 0 {
+            let muted = if mask & (1 << 2) == 0 { 0 } else {
+                ((1 << SoundSource::ALL.len()) - 1) & !(1 << SoundSource::Voice.index())
+            };
+            host.set_muted_sound_sources(muted);
+        }
+        let mut rotation=[0.0;2];
+        let mut word=None;
         let mut action=None;
         let mut hotbar=None;
         let mut phantom_sound=None;
         if let Ok(mut fx)=CLIENT_FX.lock(){
             if let Some(s)=state.as_ref(){
                 if !host.is_paused(){
+                    if s.has(23){
+                        if s.motion && fx.roll(350)==0{
+                            let angle=fx.unit()*std::f32::consts::TAU;
+                            rotation=[angle.cos()*15.0,angle.sin()*15.0];
+                        }
+                        if !s.has(5)&&host.playing()&&fx.roll(800)==0 {word=random_word(host,&mut fx);}
+                    }
+                    if s.motion&&s.vertigo_ticks>0{rotation[0]+=0.25*s.vertigo_dir as f32;}
                     action=fx.step(s.mask,host.playing(),s.episode>0);
-                    if s.has(22)&&host.playing()&&fx.roll(300)==0{hotbar=Some(fx.roll(9)+1);}
-                    if s.has(4)&&!deaf&&fx.roll(120)==0{
+                    if s.has(22)&&host.playing()&&fx.roll(300)==0{hotbar=Some(fx.roll(9));}
+                    if s.has(4)&&fx.roll(120)==0{
                         let angle=fx.unit() as f64*std::f64::consts::TAU;
                         let radius=3.0+6.0*fx.unit() as f64;
                         let dy=2.0*fx.unit() as f64-0.5;
-                        const SOUNDS:[&str;9]=["minecraft:block.grass.step","minecraft:block.stone.step","minecraft:block.wood.step","minecraft:block.gravel.step","minecraft:entity.zombie.ambient","minecraft:entity.skeleton.ambient","minecraft:entity.spider.ambient","minecraft:entity.enderman.ambient","minecraft:entity.creeper.primed"];
                         let group=fx.roll(10);
                         let index=if group<4{fx.roll(4) as usize}else if group<8{4+fx.roll(4) as usize}else{8};
                         if let Some(pos)=host.local_player().and_then(|p|p.entity().position(host)){
-                            phantom_sound=Some(SoundPlay::at(SOUNDS[index],SoundSource::Voice,[pos[0]+radius*angle.cos(),pos[1]+dy,pos[2]+radius*angle.sin()]).with_volume(0.9).with_pitch(0.9+0.2*fx.unit()));
+                            phantom_sound=Some(SoundPlay::at(PHANTOM_SOUNDS[index],SoundSource::Voice,[pos[0]+radius*angle.cos(),pos[1]+dy,pos[2]+radius*angle.sin()]).with_volume(0.9).with_pitch(0.9+0.2*fx.unit()));
                         }
                     }
                 }
             }else{*fx=ClientFx::new();}
         }
+        let fx=client_fx();
+        if fx.yaw!=0.0 || fx.pitch!=0.0 || HAD_TREMOR.swap(false,std::sync::atomic::Ordering::Relaxed) {
+            let _=host.set_crosshair_offset(fx.yaw,fx.pitch);
+            HAD_TREMOR.store(fx.yaw!=0.0 || fx.pitch!=0.0,std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(word)=word{let _=host.send_chat(&word);}
+        if rotation!=[0.0;2]{
+            if let Some([yaw,pitch])=host.local_player().and_then(|p|p.entity().rotation(host)){
+                let _=host.set_local_rotation(yaw+rotation[0],(pitch+rotation[1]).clamp(-90.0,90.0));
+            }
+        }
         if let Some(sound)=phantom_sound{let _=host.play_local_sound(&sound,0);}
         if let Some(a)=action{let _=host.click_mapping(if a==0{"key.attack"}else{"key.use"});}
-        if let Some(slot)=hotbar{let _=host.click_mapping(&format!("key.hotbar.{slot}"));}
+        if let Some(slot)=hotbar{let _=host.select_hotbar_slot(slot as u8);}
         let apparition=state.as_ref().is_some_and(|s|s.has(4));
         if let Ok(mut a)=APPARITION.lock(){a.update(host,apparition);}
         if let Ok(mut value)=CLIENT.lock(){*value=state;}
     }
-    fn play_level_sound_at_position(&self,host:HostSide<'_>,_:&mut PlayLevelSoundAtPositionEvent<'_>)->Flow{
-        if matches!(host,HostSide::Client(_))&&client_has(2){Flow::Cancel}else{Flow::Continue}
-    }
-    fn play_level_sound_at_entity(&self,host:HostSide<'_>,_:&mut PlayLevelSoundAtEntityEvent<'_>)->Flow{
-        if matches!(host,HostSide::Client(_))&&client_has(2){Flow::Cancel}else{Flow::Continue}
-    }
-    fn item_tooltip(&self,host:&dyn ClientHost,event:&mut ItemTooltipEvent<'_>){
-        if client_has(11)&&event.stack.item().id(host)!="disabilities:controller"{
-            for (line,_) in event.lines.iter_mut(){line.style.obfuscated=Some(true);}
-        }
-    }
-    fn client_chat_received(&self,_host:&mut dyn ClientHost,event:&mut ClientChatReceivedEvent<'_>)->Flow{
-        if !event.system && client_has(11){event.message.style.obfuscated=Some(true);}
-        Flow::Continue
-    }
     fn movement_input(&self,_host:&dyn ClientHost,event:&mut MovementInputEvent){
         let Some(s)=client()else{return;};
-        if s.has(0){event.sprint=false;}
+
         // A missing leg is a hopping challenge rather than a total movement lock.
         let grounded_leg_lock=s.has(10)&&!event.jump&&_host.local_player().is_some_and(|p|p.entity().on_ground(_host)==Some(true));
         if grounded_leg_lock{
@@ -986,7 +1150,7 @@ impl Hooks for Mod {
         }
         let fx=client_fx();
         if s.episode>0||fx.sleep>0{
-            event.forward=0.0;event.strafe=0.0;event.jump=false;event.sprint=false;
+            event.forward=0.0;event.strafe=0.0;event.jump &= fx.sleep==0;event.sneak=false;event.sprint=false;
             event.forward_key=false;event.backward_key=false;event.left_key=false;event.right_key=false;
         }else if s.has(15){
             if fx.impulse==2{event.jump=true;}
@@ -998,23 +1162,23 @@ impl Hooks for Mod {
     }
     fn camera_shake(&self,_host:&dyn ClientHost,event:&mut CameraShakeEvent<'_>){
         let Some(s)=client()else{return;};
-        let t=CLIENT_TICKS.load(std::sync::atomic::Ordering::Relaxed) as f32+event.partial;
         if s.motion&&s.has(26){event.shake.roll+=7.0;}
-        // Parkinson's affects the crosshair rather than turning the camera.
-        if s.motion&&s.has(23)&&((t as u32)%301)<6{event.shake.yaw+=(t*0.5).sin()*1.5;}
-        if s.motion&&s.has(24)&&s.vertigo_ticks>0{event.shake.roll+=s.vertigo_dir as f32*(t*0.06).sin()*8.0;}
+        if s.motion&&s.has(24)&&s.vertigo_ticks>0{event.shake.roll+=(s.vertigo_ticks as f32*0.08).sin()*35.0;}
+    }
+    fn compute_fov_modifier(&self,_:&dyn ClientHost,event:&mut mod_api::ComputeFovModifierEvent<'_>){
+        if client_has(10){event.modifier=1.0;}
     }
     fn render_arm(&self,host:&dyn ClientHost,event:&mut RenderArmEvent<'_>)->Flow{
         if event.left!=host.gui_options().main_hand_left&&client_has(9){Flow::Cancel}else{Flow::Continue}
     }
     fn render_player_pre(&self,host:&dyn ClientHost,event:&mut RenderPlayerPreEvent<'_>)->Flow{
-        // Only our local player's challenge changes the model in this client.
-        if event.who.local{
-            if client_has(9){
-                event.hidden.hide(if host.gui_options().main_hand_left{HumanoidPart::RightArm}else{HumanoidPart::LeftArm});
-            }
-            if client_has(10){event.hidden.hide(HumanoidPart::RightLeg);}
+        let mask=if event.who.local{client().map(|s|s.mask).unwrap_or(0)}
+            else{REMOTE_MASKS.lock().unwrap().get(event.who.name).copied().unwrap_or(0)};
+        if mask & (1<<9)!=0{
+            let left=event.who.local && host.gui_options().main_hand_left;
+            event.hidden.hide(if left{HumanoidPart::RightArm}else{HumanoidPart::LeftArm});
         }
+        if mask & (1<<10)!=0 {event.hidden.hide(HumanoidPart::RightLeg);}
         Flow::Continue
     }
     fn standalone_models(&self,_:&RegistrationContext,event:&mut StandaloneModelsEvent<'_>){
@@ -1080,59 +1244,13 @@ impl Hooks for Mod {
         event.draw.pop();
         if drawn{Flow::Cancel}else{Flow::Continue}
     }
-    fn gui_layer_pre(&self,host:&dyn ClientHost,event:&mut GuiLayerPreEvent<'_>)->Flow{
-        if event.layer!="minecraft:crosshair"||!client_has(17)||!host.camera_type().is_first_person(){return Flow::Continue;}
-        let [w,h]=event.draw.size();
-        let [dx,dy]=client_fx().crosshair_offset(h,host.graphics_options().fov);
-        let x=(w*0.5).floor()+dx-7.0;
-        let y=(h*0.5).floor()+dy-7.0;
-        if event.draw.sprite("hud/crosshair",[0.0,0.0,15.0,15.0],[x,y,15.0,15.0],None)
-            ||event.draw.sprite("disabilities:gui/crosshair",[0.0,0.0,15.0,15.0],[x,y,15.0,15.0],None){Flow::Cancel}else{Flow::Continue}
-    }
     fn screen_render_post(&self,host:&dyn ClientHost,event:&mut ScreenRenderPostEvent<'_>){
         let Some(s)=client()else{return;};
-        let mask=hidden_client(&s);
-        if mask==0||event.screen.id!="inventory"{return;}
-        for (i,[x,y,w,h]) in inventory_boxes(host,event.screen.menu){
-            if mask&(1u64<<i)!=0{
-                // Paint the empty interior only, leaving the slot frame and layout intact.
-                event.draw.fill([x,y,w,h],0xff8b8b8b);
-            }
+        if event.screen.id == "inventory" {
+            draw_list(host,event.draw,&s,Some(event.screen.mouse));
         }
     }
-    fn screen_mouse_button_pressed_pre(&self,host:&dyn ClientHost,event:&mut ScreenMouseButtonPressedPreEvent<'_>)->Flow{
-        let Some(s)=client()else{return Flow::Continue;};
-        if !s.has(13)||event.screen.id!="inventory"{return Flow::Continue;}
-        let [mx,my]=event.screen.mouse;
-        for (i,[x,y,w,h]) in inventory_boxes(host,event.screen.menu){
-            if mx>=x&&mx<x+w&&my>=y&&my<y+h{reveal_client(&s,i);break;}
-        }
-        // The real click still goes to Minecraft; only its client-side hiding mask is changed.
-        Flow::Continue
-    }
-    fn gui_render_post(&self,_host:&dyn ClientHost,event:&mut GuiRenderPostEvent<'_>){
-        let [_,h]=event.batch.size();
-        FULL_GUI_HEIGHT.store(h.to_bits(),std::sync::atomic::Ordering::Relaxed);
-    }
-    fn gui_layer_post(&self,_host:&dyn ClientHost,event:&mut GuiLayerPostEvent<'_>){
-        if event.layer!="minecraft:hotbar"{return;}
-        let Some(s)=client()else{return;};
-        let mask=hidden_client(&s);
-        if mask&511==0{return;}
-        let [w,h]=event.draw.size();
-        let full=f32::from_bits(FULL_GUI_HEIGHT.load(std::sync::atomic::Ordering::Relaxed));
-        let full=if full>=h&&full-h<=66.0{full}else{h};
-        let zoom=(1.0+(full-h)/22.0).clamp(1.0,4.0);
-        let x=(w/zoom/2.0).floor()-91.0;
-        let y=(full/zoom).floor()-22.0;
-        for i in 0..9{
-            if mask&(1<<i)==0{continue;}
-            let dx=3.0+20.0*i as f32;
-            // Sample the vanilla empty slot texture, scaled to the current mobile hotbar.
-            let _=event.draw.sprite("hud/hotbar",[dx,3.0,16.0,16.0],[(x+dx)*zoom,(y+3.0)*zoom,16.0*zoom,16.0*zoom],None);
-        }
-    }
-    fn render_gui_post(&self,_host:&dyn ClientHost,event:&mut RenderGuiPostEvent<'_>){
+    fn render_gui_post(&self,host:&dyn ClientHost,event:&mut RenderGuiPostEvent<'_>){
         let Some(s)=client()else{return;};
         let [w,h]=event.draw.size();
         // Smooth fade instead of an abrupt opaque rectangle.
@@ -1140,32 +1258,8 @@ impl Hooks for Mod {
             let a=(client_fx().sleep_alpha()*255.0) as u32;
             event.draw.fill([0.0,0.0,w,h],a<<24);
         }
-        // Original uses a transparent top-left list at (4,4),
-        // 12px header gap, 10px rows, and a 2px gap before the timer.
-        if s.hud{
-            let count=if s.has(29){"?".to_owned()}else{s.mask.count_ones().to_string()};
-            let heading=if s.ru{"Ограничения"}else{"Disabilities"};
-            event.draw.text(heading,[4.0,4.0],hud_color(0xffff5555,s.has(1)),true);
-            event.draw.text(heading,[5.0,4.0],hud_color(0xffff5555,s.has(1)),true);
-            let heading_w=event.draw.text_width(heading)+3.0;
-            event.draw.text(&format!("({count})"),[4.0+heading_w,4.0],hud_color(0xffaaaaaa,s.has(1)),true);
-            let mut y=16.0;
-            if !s.has(29){
-                for n in 0..30{if s.has(n){
-                    event.draw.text(&format!("- {}",s.title(n)),[4.0,y],hud_color(HUD_COLORS[n],s.has(1)),true);y+=10.0;
-                }}
-            }
-            if !s.has(29)&&s.mask.count_ones()==30{
-                event.draw.text(if s.ru{"Все получены"}else{"All acquired"},[4.0,y+2.0],hud_color(0xff555555,s.has(1)),true);
-            }else if !s.timer{
-                event.draw.text(if s.ru{"Таймер выключен"}else{"Timer off"},[4.0,y+2.0],hud_color(0xff555555,s.has(1)),true);
-            }else{
-                let seconds=s.remaining/20;
-                let prefix=if s.ru{"Следующее через "}else{"Next in "};
-                event.draw.text(prefix,[4.0,y+2.0],hud_color(0xffaaaaaa,s.has(1)),true);
-                let px=4.0+event.draw.text_width(prefix);
-                event.draw.text(&format!("{}:{:02}",seconds/60,seconds%60),[px,y+2.0],hud_color(0xffffffff,s.has(1)),true);
-            }
+        if host.observed_screen_id().is_none_or(|screen|screen.id!="inventory"){
+            draw_list(host,event.draw,&s,None);
         }
         // OCD is separate from the list and appears centered 68 pixels above the bottom.
         if s.has(8)&&(s.task_violated>0||s.task_grace>0){
@@ -1196,11 +1290,18 @@ mod tests {
         assert_eq!(n,CONDITIONS.iter().filter(|c|c.supported).count()-1);assert!(s.grant().is_none());assert!(!s.has(2));
     }
     #[test] fn clock_runs_and_grants_at_the_boundary(){
-        let mut s=State::new("Tester".into(),2);s.remaining=40;
-        assert!(s.advance_clock(20).is_none());assert_eq!(s.remaining,20);
-        assert!(s.advance_clock(20).is_some());assert_eq!(s.remaining,INTERVAL);
-        assert_eq!(s.mask.count_ones(),1);
-        s.timer=false;assert!(s.advance_clock(20).is_none());assert_eq!(s.remaining,INTERVAL);
+        let mut clock=run::Clock::default();
+        assert!(clock.set_minutes(0.05));
+        for _ in 0..59 {assert!(!clock.tick(true));}
+        assert!(!clock.tick(false));
+        clock.enabled=false;
+        assert!(!clock.tick(true));
+        clock.enabled=true;
+        let mut late=State::new("Late".into(),3);
+        clock.copy_to(&mut late);
+        assert_eq!(late.remaining,1);
+        assert!(clock.tick(true));assert_eq!(clock.remaining,60);
+        assert!(!clock.set_minutes(721.0));
     }
     #[test] fn all_thirty_can_be_enabled(){
         let mut s=State::new("Tester".into(),2);
@@ -1239,8 +1340,6 @@ mod tests {
         f.sleep=70;assert_eq!(f.sleep_alpha(),1.0);
         f.sleep=10;assert_eq!(f.sleep_alpha(),0.5);
         f.yaw=5.0;f.pitch=-3.0;
-        let a=f.crosshair_offset(200.0,70.0);
-        assert!(a[0]>0.0&&a[1]<0.0);
         for _ in 0..10000{f.step(1<<17,true,false);assert!(f.yaw.abs()<=12.0&&f.pitch.abs()<=9.0);}
         f.step(0,true,false);assert_eq!(f.sleep,0);
     }
@@ -1254,11 +1353,18 @@ mod tests {
         assert_eq!(s.task_tick(4),3);assert_eq!(s.task_violated,60);
         assert!((1200..3600).contains(&s.task_cooldown));
     }
-    #[test] fn inventory_mapping(){
-        assert_eq!(player_slot(None,46,9),Some(9));
-        assert_eq!(player_slot(None,46,36),Some(0));
-        assert_eq!(player_slot(Some("minecraft:generic_9x3"),63,27),Some(9));
-        assert_eq!(player_slot(Some("minecraft:generic_9x3"),63,54),Some(0));
-        assert_eq!(player_slot(Some("minecraft:generic_9x3"),63,2),None);
+    #[test]
+    fn discoveries_survive_unrelated_shuffles() {
+        let mut state = State::new("Tester".into(), 1);
+        state.toggle(13);
+        state.hidden_slots = (1 << 3) | (1 << 34);
+        assert_eq!(inventory_changes(None, Some(&state)), (state.hidden_slots, 0));
+        assert_eq!(inventory_changes(Some(&state), Some(&state)), (0, 0));
+        let mut next = state.clone();
+        next.hidden_epoch += 1;
+        next.shuffled_slots = (1 << 3) | (1 << 5);
+        next.hidden_slots |= 1 << 5;
+        assert_eq!(inventory_changes(Some(&state), Some(&next)), ((1 << 3) | (1 << 5), 0));
+        assert_eq!(inventory_changes(Some(&next), None), (0, next.hidden_slots));
     }
 }

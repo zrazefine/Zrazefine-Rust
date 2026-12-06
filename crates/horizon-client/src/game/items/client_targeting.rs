@@ -39,6 +39,17 @@ impl Game<'_> {
         options.entity = options.entity.filter(|e| self.entity(e.id()) == Some(*e));
         options
     }
+    pub(super) fn set_crosshair_offset(&mut self, yaw: f32, pitch: f32) -> bool {
+        if !self.native_window() || !yaw.is_finite() || !pitch.is_finite()
+            || yaw.abs() >= 90.0 || pitch.abs() >= 90.0 {
+            return false;
+        }
+        if self.crosshair_offset != [yaw, pitch] {
+            self.crosshair_offset = [yaw, pitch];
+            self.tick_hit.set(None);
+        }
+        true
+    }
     pub(super) fn set_targeting(&self, targeting: ClientTargeting) -> bool {
         if !self.native_window()
             || self.title.is_some()

@@ -6,6 +6,18 @@ use super::*;
 thread_local! { pub(in crate::game) static SLOT_POSITIONS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
 
 impl Game<'_> {
+    pub(in crate::game) fn update_hidden_inventory_slots(&mut self, hide: u64, reveal: u64) {
+        self.hidden_inventory_slots = ((self.hidden_inventory_slots | hide) & !reveal) & ((1 << 36) - 1);
+    }
+
+    pub(in crate::game) fn inventory_slot_hidden(&self, slot: usize) -> bool {
+        slot < 36 && self.hidden_inventory_slots & (1 << slot) != 0
+    }
+
+    pub(in crate::game) fn set_drop_input_blocked(&mut self, blocked: bool) {
+        self.drop_input_blocked = blocked;
+    }
+
     pub(super) fn draw_item(&self, batch: &mut HudBatch, stack: &ItemStack, x: f32, y: f32) {
         // `GuiGraphics.renderItem`: the resolved item model (tints, foil and
         // special renderers included), then the decorations.
@@ -25,6 +37,9 @@ impl Game<'_> {
         x: f32,
         y: f32,
     ) {
+        if self.inventory_slot_hidden(slot) {
+            return;
+        }
         let carried;
         let (stack, capped) = match drag.and_then(|d| d.slots.get(&slot)) {
             Some(None) => return,

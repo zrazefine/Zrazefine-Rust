@@ -9,7 +9,7 @@ concurrency:
 jobs:
   hmod:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,23 +25,8 @@ jobs:
           cache-all-crates: true
       - name: Build the checkout-local packer
         run: cargo build -p cargo-horizon-mod
-      - name: Run pure Rust gameplay regression tests
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          s = Path("mods/disabilities/src/lib.rs").read_text()
-          def between(a, b):
-              start = s.index(a)
-              return s[start:s.index(b, start)]
-          state = between("const INTERVAL:", "// The encoded attachment")
-          mapping = between("fn player_slot(", "fn inventory_boxes(")
-          colors = between("fn hud_color(", "fn sugar_damage(")
-          tests = s[s.index("#[cfg(test)]\nmod tests"): ]
-          tasks = between("fn task_segments(", "fn task_stat(")
-          Path("/tmp/disabilities_logic_tests.rs").write_text(state + mapping + colors + tasks + tests)
-          PY
-          rustc --edition=2024 --test /tmp/disabilities_logic_tests.rs -o /tmp/disabilities_logic_tests
-          /tmp/disabilities_logic_tests
+      - name: Test the mod and its host API
+        run: cargo test --manifest-path mods/disabilities/Cargo.toml --lib
       - name: Check mod source
         run: cargo check --manifest-path mods/disabilities/Cargo.toml --target wasm32-unknown-unknown
       - name: Build and pack the WASM mod
@@ -65,6 +50,14 @@ jobs:
               assert wasm.startswith(bytes([0,97,115,109]))
               assert hashlib.sha512(wasm).hexdigest() == m["wasm"]["sha512"]
           PY
+      - name: Run packaged mod and exercise its operator commands
+        env:
+          DISABILITIES_HMOD: ${{ github.workspace }}/mods/disabilities/target/horizon-mod/disabilities.hmod
+          HORIZON_WASM_STD: ${{ runner.temp }}/disabilities-std.wasm
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: |
+          target/debug/cargo-horizon-mod wasm-std "$HORIZON_WASM_STD"
+          cargo test -p horizon-mod-wasm --test disabilities_package -- --ignored
       - name: Package optional grayscale shader
         run: |
           python3 - <<'PY'
@@ -77,11 +70,10 @@ jobs:
           with zipfile.ZipFile(out) as z:
               assert z.testzip() is None
           PY
-      # Hold distribution until gameplay parity is independently verified.
+      # A downloadable test build, scoped to this workflow run.
       - uses: actions/upload-artifact@v4
-        if: ${{ vars.DISABILITIES_PARITY_VERIFIED == 'true' }}
         with:
-          name: Disabilities-ZRAZEFINE-hmod
+          name: Disabilities-ZRAZEFINE-test-hmod
           path: |
             mods/disabilities/target/horizon-mod/disabilities.hmod
             mods/disabilities/target/horizon-mod/disabilities-grayscale.hshader

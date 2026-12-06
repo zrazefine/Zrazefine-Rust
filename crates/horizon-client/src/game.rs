@@ -1977,6 +1977,11 @@ struct Game<'a> {
     /// +2): the pick helpers' `&self` reach.
     entity_reach: f64,
     block_reach: f64,
+    crosshair_offset: [f32; 2],
+    hidden_inventory_slots: u64,
+    drop_input_blocked: bool,
+    blindness_sprint_allowed: bool,
+    game_text_obfuscated: bool,
     client_targeting: std::cell::Cell<mod_api::ClientTargeting>,
     /// The part of a right click a guest's packet asks for (game/network/lan_actions/interaction.rs).
     guest_use: Option<GuestUse>,
@@ -2437,12 +2442,19 @@ impl Game<'_> {
         if let Some(e) = self.spectated_camera_snapshot() {
             let [x, y, z] = e.position;
             let eye = [x, y + f64::from(e.eye_height), z];
-            return Some((eye, pick_view_vector(e.y_rot, e.x_rot)));
+            return Some((eye, self.offset_pick_vector(e.y_rot, e.x_rot)));
         }
-        let dir = self
-            .touch_aim_dir()
-            .unwrap_or_else(|| pick_view_vector(self.yaw, self.pitch));
+        let dir = if self.crosshair_offset == [0.0; 2] {
+            self.touch_aim_dir().unwrap_or_else(|| pick_view_vector(self.yaw, self.pitch))
+        } else {
+            let (yaw, pitch) = self.interaction_rotation();
+            self.offset_pick_vector(yaw, pitch)
+        };
         Some((self.eye_position()?, dir))
+    }
+
+    fn offset_pick_vector(&self, yaw: f32, pitch: f32) -> [f64; 3] {
+        pick_view_vector(yaw + self.crosshair_offset[0], (pitch + self.crosshair_offset[1]).clamp(-90.0, 90.0))
     }
     /// The look a use acts with (BlockPlaceContext's rotation) and the server
     /// is told: the view's, or the finger's with tap to interact.
@@ -2667,7 +2679,7 @@ impl Game<'_> {
             return;
         };
         player.nudge = nudge;
-        player.mobility_restricted = blind;
+        player.mobility_restricted = blind && !self.blindness_sprint_allowed;
         player.yaw = self.yaw;
         player.pitch = self.pitch;
         player.auto_jump_enabled = self.settings.auto_jump;
@@ -4973,6 +4985,7 @@ impl Game<'_> {
     fn hud_layers(&mut self, size: [u32; 2]) -> HudBatch {
         self.input_hud_begin();
         let mut batch = HudBatch::new(size, self.settings.gui_scale_inputs());
+        batch.obfuscate_text = self.game_text_obfuscated && self.title.is_none();
         batch.glint_colour = self.pvp_glint_texel();
         // GlobalSettingsUniform's GameTime, for a resource pack's text shader.
         batch.game_time = ((self.world.game_time.rem_euclid(24000)) as f32
@@ -4986,6 +4999,7 @@ impl Game<'_> {
             self.show_calibration((w, h));
         }
         if self.screen == Screen::Win {
+            batch.obfuscate_text = false;
             let drawn = self.draw_screen_with_pre_hook(&mut batch);
             if drawn {
                 self.draw_win_screen(&mut batch);
@@ -5003,6 +5017,7 @@ impl Game<'_> {
             }
             let drawn = self.draw_screen_with_pre_hook(&mut batch);
             if drawn {
+                batch.obfuscate_text = false;
                 self.draw_options(&mut batch);
             } else {
                 self.ui.options.discard_draw();
@@ -5154,6 +5169,9 @@ impl Game<'_> {
                         right_handed: !g.settings.main_hand_left,
                         offhand: g.offhand.is_some(),
                         slots: std::array::from_fn(|i| {
+                            if g.inventory_slot_hidden(i) {
+                                return None;
+                            }
                             g.inventory[i]
                                 .as_ref()
                                 .map(|_| (f32::from(g.hotbar_pop[i]) - partial).max(0.0))
@@ -5397,6 +5415,9 @@ impl Game<'_> {
             self.screen
         };
         let menus = self.interface_area(&mut batch);
+        if matches!(self.screen, Screen::Paused | Screen::WorldOptions | Screen::DebugOptions) {
+            batch.obfuscate_text = false;
+        }
         let drawn = self.draw_screen_with_pre_hook(&mut batch);
         match screen {
             _ if !drawn => {}
@@ -11431,6 +11452,11 @@ impl<'a> Game<'a> {
             hotbar_presses: horizon_client::input_queue::InputQueue::new(hand::HOTBAR_PRESSES),
             entity_reach: 3.0,
             block_reach: 4.5,
+            crosshair_offset: [0.0; 2],
+            hidden_inventory_slots: 0,
+            drop_input_blocked: false,
+            blindness_sprint_allowed: false,
+            game_text_obfuscated: false,
             client_targeting: Default::default(),
             guest_use: None,
             use_failed: false,

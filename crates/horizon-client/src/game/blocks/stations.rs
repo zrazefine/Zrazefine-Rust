@@ -2388,6 +2388,9 @@ impl Game<'_> {
         let Some(slot) = self.slot_at(batch, self.cursor.0, self.cursor.1) else {
             return;
         };
+        if self.inventory_slot_hidden(slot) {
+            return;
+        }
         // The recipe book's tooltip is drawn after the slot's own, so a ghost wins.
         if let Some(ghost) = self.ghost_stack(slot) {
             self.draw_stack_tooltip(batch, &ghost, self.cursor.0, self.cursor.1);
