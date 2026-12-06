@@ -30,6 +30,22 @@ jobs:
           cache-all-crates: true
       - name: Build the checkout-local packer
         run: cargo build -p cargo-horizon-mod
+      - name: Run pure Rust gameplay regression tests
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          s = Path("mods/disabilities/src/lib.rs").read_text()
+          def between(a, b):
+              start = s.index(a)
+              return s[start:s.index(b, start)]
+          state = between("const INTERVAL:", "// The encoded attachment")
+          mapping = between("fn player_slot(", "fn inventory_boxes(")
+          colors = between("fn hud_color(", "fn sugar_damage(")
+          tests = s[s.index("#[cfg(test)]\nmod tests"): ]
+          Path("/tmp/disabilities_logic_tests.rs").write_text(state + mapping + colors + tests)
+          PY
+          rustc --edition=2024 --test /tmp/disabilities_logic_tests.rs -o /tmp/disabilities_logic_tests
+          /tmp/disabilities_logic_tests
       - name: Check mod source
         run: cargo check --manifest-path mods/disabilities/Cargo.toml --target wasm32-unknown-unknown
       - name: Build and pack the WASM mod
