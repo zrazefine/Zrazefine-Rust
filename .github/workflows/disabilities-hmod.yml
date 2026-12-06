@@ -1,7 +1,5 @@
 name: Build Disabilities hmod
 on:
-  push:
-    branches: [mods/disabilities]
   workflow_dispatch:
 permissions:
   contents: read

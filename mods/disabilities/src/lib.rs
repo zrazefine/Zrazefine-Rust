@@ -3,6 +3,13 @@ use mod_api::{
     Flow, Hooks, HostSide, InteractionResult, ItemPart, ItemStack, MenuClickedEvent,
     MenuReplace, PlayerLoggedInEvent, Registrar, RegistrationContext, ServerChatEvent,
     ServerHost, ServerTickEvent, Text, UseItemEvent, LivingEntityUseItemFinishEvent,
+    AttachmentCodec, AttachmentType, Compound, Holder, Tag,
+    ClientHost, ClientTickPostEvent, RenderGuiPostEvent, CameraShakeEvent,
+    ClientChatReceivedEvent, PlayLevelSoundAtPositionEvent, PlayLevelSoundAtEntityEvent,
+    CanPlayerSleepEvent, PlayerSwapHandsEvent, ItemTossEvent, RenderArmEvent,
+    RenderPlayerPreEvent, RenderLivingPreEvent, HumanoidPart, MovementInputEvent,
+    PlayerLoggedOutEvent, PlayerRespawnedEvent, LivingRef, ActiveEffect, PlayerRef, StatType,
+
 };
 use std::collections::BTreeMap;
 use std::sync::{LazyLock, Mutex};
@@ -13,32 +20,32 @@ struct Condition { id: &'static str, en: &'static str, ru: &'static str, support
 const CONDITIONS: [Condition; 30] = [
     Condition { id: "blind", en: "Blindness", ru: "Слепота", supported: true, approximate: false },
     Condition { id: "color_blind", en: "Color blindness", ru: "Дальтонизм", supported: false, approximate: false },
-    Condition { id: "deaf", en: "Deafness", ru: "Глухота", supported: false, approximate: false },
+    Condition { id: "deaf", en: "Deafness", ru: "Глухота", supported: true, approximate: true },
     Condition { id: "diabetes", en: "Diabetes", ru: "Диабет", supported: true, approximate: true },
     Condition { id: "schizophrenia", en: "Hallucination challenge", ru: "Шизофрения (игровой эффект)", supported: true, approximate: true },
     Condition { id: "mute", en: "Mute", ru: "Немота", supported: true, approximate: false },
     Condition { id: "seizures", en: "Seizure challenge", ru: "Приступы (игровой эффект)", supported: true, approximate: true },
     Condition { id: "cancer", en: "Maximum health loss", ru: "Потеря максимального здоровья", supported: true, approximate: false },
     Condition { id: "ocd", en: "Compulsion tasks", ru: "ОКР (игровые задания)", supported: true, approximate: true },
-    Condition { id: "amputated_offhand", en: "Missing offhand", ru: "Нет второй руки", supported: false, approximate: false },
+    Condition { id: "amputated_offhand", en: "Missing offhand", ru: "Нет второй руки", supported: true, approximate: true },
     Condition { id: "amputated_leg", en: "Missing leg", ru: "Нет ноги", supported: true, approximate: true },
-    Condition { id: "dyslexia", en: "Dyslexia", ru: "Дислексия", supported: false, approximate: false },
+    Condition { id: "dyslexia", en: "Dyslexia", ru: "Дислексия", supported: true, approximate: true },
     Condition { id: "short", en: "Short", ru: "Низкий рост", supported: true, approximate: false },
-    Condition { id: "dementia", en: "Memory challenge", ru: "Деменция", supported: false, approximate: false },
+    Condition { id: "dementia", en: "Memory challenge", ru: "Деменция", supported: true, approximate: true },
     Condition { id: "asthma", en: "Asthma", ru: "Астма", supported: true, approximate: true },
     Condition { id: "cerebral_palsy", en: "Movement challenge", ru: "ДЦП (игровой эффект)", supported: true, approximate: true },
     Condition { id: "narcolepsy", en: "Narcolepsy", ru: "Нарколепсия", supported: true, approximate: true },
     Condition { id: "parkinsons", en: "Tremor challenge", ru: "Тремор", supported: true, approximate: true },
     Condition { id: "pollen_allergy", en: "Pollen allergy", ru: "Аллергия на пыльцу", supported: true, approximate: true },
-    Condition { id: "insomnia", en: "Insomnia", ru: "Бессонница", supported: false, approximate: false },
+    Condition { id: "insomnia", en: "Insomnia", ru: "Бессонница", supported: true, approximate: false },
     Condition { id: "arthritis", en: "Arthritis", ru: "Артрит", supported: true, approximate: false },
     Condition { id: "brittle_bones", en: "Brittle bones", ru: "Хрупкие кости", supported: true, approximate: false },
     Condition { id: "adhd", en: "Random hotbar slot", ru: "СДВГ", supported: true, approximate: false },
     Condition { id: "tourettes", en: "Random tic challenge", ru: "Синдром Туретта (игровой эффект)", supported: true, approximate: true },
     Condition { id: "vertigo", en: "Vertigo", ru: "Головокружение", supported: true, approximate: true },
-    Condition { id: "prosopagnosia", en: "Prosopagnosia", ru: "Прозопагнозия", supported: false, approximate: false },
-    Condition { id: "scoliosis", en: "Scoliosis", ru: "Сколиоз", supported: false, approximate: false },
-    Condition { id: "kleptomania", en: "Kleptomania", ru: "Клептомания", supported: false, approximate: false },
+    Condition { id: "prosopagnosia", en: "Prosopagnosia", ru: "Прозопагнозия", supported: true, approximate: true },
+    Condition { id: "scoliosis", en: "Scoliosis", ru: "Сколиоз", supported: true, approximate: false },
+    Condition { id: "kleptomania", en: "Kleptomania", ru: "Клептомания", supported: true, approximate: true },
     Condition { id: "lactose_intolerance", en: "Lactose intolerance", ru: "Непереносимость лактозы", supported: true, approximate: true },
     Condition { id: "anosognosia", en: "Hidden condition list", ru: "Скрытый список ограничений", supported: true, approximate: false },
 ];
@@ -60,13 +67,23 @@ struct State {
     sprint: u32,
     task: u32,
     task_left: u32,
+    task_baseline: i32,
+    task_target: u32,
+    task_progress: u32,
+    was_crouching: bool,
+    was_grounded: bool,
+    episode: u32,
+    shuffle_wait: u32,
+    excluded: u32,
 }
 impl State {
     fn new(name: String, uuid: u128) -> Self {
         Self { name, mask: 0, timer: true, interval: INTERVAL, remaining: INTERVAL,
             elapsed: 0, rng: ((uuid ^ (uuid >> 64)) as u64) | 1, ru: false, hud: true,
             motion: false, window: None, applied: 0, cancer_loss: 0, sprint: 0,
-            task: 0, task_left: 0 }
+            task: 0, task_left: 0, task_baseline: 0, task_target: 0, task_progress: 0,
+            was_crouching: false, was_grounded: true, episode: 0, shuffle_wait: 60,
+            excluded: 0 }
     }
     fn has(&self, n: usize) -> bool { self.mask & (1u32 << n) != 0 }
     fn toggle(&mut self, n: usize) {
@@ -80,7 +97,7 @@ impl State {
     }
     fn grant(&mut self) -> Option<usize> {
         let options: Vec<_> = (0..CONDITIONS.len())
-            .filter(|&n| CONDITIONS[n].supported && !self.has(n)).collect();
+            .filter(|&n| CONDITIONS[n].supported && !self.has(n) && self.excluded & (1u32<<n)==0).collect();
         if options.is_empty() { return None; }
         let n = options[self.random(options.len() as u32) as usize];
         self.mask |= 1u32 << n; Some(n)
@@ -89,25 +106,82 @@ impl State {
         if self.ru { CONDITIONS[n].ru } else { CONDITIONS[n].en }
     }
 }
+// The encoded attachment survives saves/respawns and is synchronized to Horizon clients.
+// Runtime-only fields (menu id, cached name, and transient application flags) are never serialized.
+fn saved_number(data:&Compound,key:&str,default:i32)->i32 {
+    match data.get(&key.into()) { Some(Tag::Int(n))=>*n, _=>default }
+}
+static SAVE:AttachmentType<State>=AttachmentType{
+    namespace:"disabilities",name:"state_v2",default:||State::new(String::new(),1),
+    codec:Some(AttachmentCodec{
+        encode:|s| Ok([
+            ("mask".into(),Tag::Int(s.mask as i32)),("excluded".into(),Tag::Int(s.excluded as i32)),
+            ("timer".into(),Tag::Int(s.timer as i32)),("interval".into(),Tag::Int(s.interval as i32)),
+            ("remaining".into(),Tag::Int(s.remaining as i32)),("ru".into(),Tag::Int(s.ru as i32)),
+            ("hud".into(),Tag::Int(s.hud as i32)),("motion".into(),Tag::Int(s.motion as i32)),
+            ("loss".into(),Tag::Int(s.cancer_loss as i32)),("sprint".into(),Tag::Int(s.sprint as i32)),
+            ("task".into(),Tag::Int(s.task as i32)),("task_left".into(),Tag::Int(s.task_left as i32)),
+            ("task_baseline".into(),Tag::Int(s.task_baseline)),("task_target".into(),Tag::Int(s.task_target as i32)),
+            ("task_progress".into(),Tag::Int(s.task_progress as i32)),("episode".into(),Tag::Int(s.episode as i32)),
+            ("elapsed".into(),Tag::Int((s.elapsed%2_000_000_000) as i32))
+        ].into()),
+        decode:|data| {
+            let mut s=State::new(String::new(),1);
+            let supported=CONDITIONS.iter().enumerate().fold(0u32,|mask,(i,c)|if c.supported{mask|(1<<i)}else{mask});
+            s.mask=saved_number(data,"mask",0) as u32 & supported;
+            s.excluded=saved_number(data,"excluded",0) as u32 & ((1<<30)-1);
+            s.timer=saved_number(data,"timer",1)!=0;
+            s.interval=saved_number(data,"interval",INTERVAL as i32).clamp(1200,72000) as u32;
+            s.remaining=saved_number(data,"remaining",s.interval as i32).clamp(0,s.interval as i32) as u32;
+            s.ru=saved_number(data,"ru",0)!=0;s.hud=saved_number(data,"hud",1)!=0;
+            s.motion=saved_number(data,"motion",0)!=0;
+            s.cancer_loss=saved_number(data,"loss",0).clamp(0,14) as u32;
+            s.sprint=saved_number(data,"sprint",0).clamp(0,400) as u32;
+            s.task=saved_number(data,"task",0).clamp(0,4) as u32;
+            s.task_left=saved_number(data,"task_left",0).clamp(0,1200) as u32;
+            s.task_baseline=saved_number(data,"task_baseline",0).max(0);
+            s.task_target=saved_number(data,"task_target",0).clamp(0,32) as u32;
+            s.task_progress=saved_number(data,"task_progress",0).clamp(0,32) as u32;
+            s.episode=saved_number(data,"episode",0).clamp(0,200) as u32;
+            s.elapsed=saved_number(data,"elapsed",0).max(0) as u32;
+            Ok(s)
+        },
+    }),copy_on_death:true,sync:true,
+};
+fn persist(host:&mut dyn ServerHost,id:u128,s:&State){
+    let _=SAVE.set(host,Holder::Player(id),s.clone());
+}
+static CLIENT:LazyLock<Mutex<Option<State>>>=LazyLock::new(||Mutex::new(None));
+static CLIENT_TICKS:std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::new(0);
+fn client()->Option<State>{CLIENT.lock().ok()?.clone()}
+fn client_has(n:usize)->bool{client().is_some_and(|s|s.has(n))}
 static STATES: LazyLock<Mutex<BTreeMap<u128, State>>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
 fn snapshot(id: u128) -> Option<State> { STATES.lock().ok()?.get(&id).cloned() }
 fn valid_name(s: &str) -> bool {
     !s.is_empty() && s.len() <= 16 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
-fn state_for(host: &dyn ServerHost, uuid: u128) -> Option<State> {
+fn state_for(host: &mut dyn ServerHost, uuid: u128) -> Option<State> {
     if let Some(s) = snapshot(uuid) { return Some(s); }
     let player = host.player(uuid)?;
     let name = player.name(host)?;
     if !valid_name(&name) { return None; }
-    let mut states = STATES.lock().ok()?;
-    Some(states.entry(uuid).or_insert_with(|| State::new(name, uuid)).clone())
+    let mut loaded=SAVE.get_existing(host,Holder::Player(uuid)).ok().flatten().unwrap_or_else(||State::new(name.clone(),uuid));
+    loaded.name=name;loaded.rng=((uuid^(uuid>>64)) as u64)|1;
+    loaded.applied=0;loaded.window=None;
+    let mut states=STATES.lock().ok()?;
+    Some(states.entry(uuid).or_insert(loaded).clone())
 }
 fn say(host: &mut dyn ServerHost, id: u128, text: impl Into<String>) {
     if let Some(p) = host.player(id) { let _ = p.tell(host, Text::literal(text.into())); }
 }
 fn run(host: &mut dyn ServerHost, cmd: String) -> bool { host.commands().run_command(&cmd) }
 fn effect(host: &mut dyn ServerHost, name: &str, id: &str, seconds: u32, amplifier: u32) {
-    let _ = run(host, format!("effect give {name} minecraft:{id} {seconds} {amplifier} true"));
+    let Some(p)=host.players().player_by_name(name) else{return;};
+    let Some(key)=host.effect_key(&format!("minecraft:{id}")) else{return;};
+    // Keep visual effect hidden where the original uses a hidden status.
+    let mut active=ActiveEffect::new(key,(seconds*20) as i32,amplifier as i32);
+    active.visible=false;active.show_icon=false;
+    let _=LivingRef::new(p.entity()).add_effect(host,&active);
 }
 fn attr(host: &mut dyn ServerHost, name: &str, attr: &str, key: &str, amount: f64, op: &str, on: bool) {
     let _ = run(host, format!("attribute {name} minecraft:{attr} modifier remove disabilities:{key}"));
@@ -118,7 +192,8 @@ fn attr(host: &mut dyn ServerHost, name: &str, attr: &str, key: &str, amount: f6
 fn modifiers(host: &mut dyn ServerHost, s: &State, old: u32) {
     let changed = s.mask ^ old;
     let n = &s.name;
-    if changed & (1<<10) != 0 { attr(host,n,"movement_speed","leg",-0.65,"add_multiplied_total",s.has(10)); }
+    // Jump-to-move is handled at input/ground-state; never leave a permanent leg speed modifier.
+    if changed & (1<<10) != 0 { attr(host,n,"movement_speed","leg",0.0,"add_multiplied_total",false); }
     if changed & (1<<12) != 0 {
         attr(host,n,"scale","short_scale",-0.1667,"add_value",s.has(12));
         attr(host,n,"block_interaction_range","short_block",-0.5,"add_value",s.has(12));
@@ -132,7 +207,7 @@ fn modifiers(host: &mut dyn ServerHost, s: &State, old: u32) {
         attr(host,n,"fall_damage_multiplier","brittle_mult",1.0,"add_multiplied_total",s.has(21));
         attr(host,n,"safe_fall_distance","brittle_safe",-1.5,"add_value",s.has(21));
     }
-    if changed & (1<<7) != 0 && !s.has(7) { attr(host,n,"max_health","health_loss",0.0,"add_value",false); }
+    if changed & (1<<7) != 0 { attr(host,n,"max_health","health_loss",-(s.cancer_loss as f64),"add_value",s.has(7)&&s.cancer_loss>0); }
 }
 fn item(host: &dyn ServerHost, id: &str, label: &str) -> Option<ItemStack> {
     // All labels are controlled literals (the only substitutions are booleans and integers).
@@ -142,7 +217,9 @@ fn item(host: &dyn ServerHost, id: &str, label: &str) -> Option<ItemStack> {
 fn menu_items(host: &dyn ServerHost, s: &State) -> Vec<Option<ItemStack>> {
     let mut result = vec![None; MENU_SLOTS];
     for (n,c) in CONDITIONS.iter().enumerate() {
-        let (icon,status) = if !c.supported { ("gray_dye", if s.ru {"Не перенесено"} else {"Not ported"}) }
+        let hidden=s.has(29)&&n!=29;
+        let (icon,status) = if hidden {("gray_dye",if s.ru {"Скрыто"} else {"Hidden"})} else if !c.supported { ("gray_dye", if s.ru {"Не перенесено"} else {"Not ported"}) }
+            else if s.excluded & (1<<n)!=0 { ("yellow_dye", if s.ru {"Исключено"} else {"Excluded"}) }
             else if s.has(n) { ("lime_dye", if s.ru {"Вкл."} else {"On"}) }
             else { ("red_dye", if s.ru {"Выкл."} else {"Off"}) };
         let suffix = if c.approximate { " ~" } else { "" };
@@ -155,6 +232,10 @@ fn menu_items(host: &dyn ServerHost, s: &State) -> Vec<Option<ItemStack>> {
     result[40] = item(host,"paper",if s.ru {"HUD"} else {"HUD"});
     result[41] = item(host,"feather",&format!("Motion FX: {}",if s.motion {"ON"} else {"OFF"}));
     result[42] = item(host,"book",if s.ru {"Language: RU"} else {"Language: EN"});
+    result[43] = item(host,"gold_ingot",if s.ru {"Исключения: правый клик по ограничению"} else {"Random pool: right click a condition"});
+    result[45] = item(host,"milk_bucket",if s.ru {"Удалить случайное"} else {"Remove random"});
+    result[46] = item(host,"emerald",if s.ru {"Включить все доступные"} else {"Enable available"});
+    result[47] = item(host,"compass",if s.ru {"Сбросить исключения"} else {"Clear exclusions"});
     result[44] = item(host,"barrier",if s.ru {"Убрать все ограничения"} else {"Clear all challenges"});
     result[53] = item(host,"oak_door",if s.ru {"Закрыть"} else {"Close"});
     result
@@ -186,7 +267,10 @@ fn apply_slot(host: &mut dyn ServerHost,id:u128,slot:usize) {
         40 => next.hud=!next.hud,
         41 => next.motion=!next.motion,
         42 => next.ru=!next.ru,
-        44 => {next.mask=0;next.cancer_loss=0;next.task_left=0;next.sprint=0;},
+        44 => {next.mask=0;next.cancer_loss=0;next.task_left=0;next.sprint=0;next.episode=0;},
+        45 => {let active:Vec<_>=(0..30).filter(|&n|next.has(n)).collect();if !active.is_empty(){let i=next.random(active.len() as u32) as usize;next.mask&=!(1<<active[i]);}},
+        46 => {for (n,c) in CONDITIONS.iter().enumerate(){if c.supported&&next.excluded&(1<<n)==0{next.mask|=1<<n;}}},
+        47 => next.excluded=0,
         _ => return,
     }
     if !next.has(7) { next.cancer_loss=0; }
@@ -195,26 +279,71 @@ fn apply_slot(host: &mut dyn ServerHost,id:u128,slot:usize) {
     next.applied=next.mask;
     if let Ok(mut states)=STATES.lock(){states.insert(id,next.clone());}
     modifiers(host,&next,before.mask);
+    persist(host,id,&next);
     refresh(host,id);
 }
-fn status(host:&mut dyn ServerHost,id:u128,s:&State){
-    if !s.hud || s.has(29) {return;}
-    let time=s.remaining/20;
-    let active=s.mask.count_ones();
-    let line=if s.timer {
-        format!("Disabilities: {active}  |  {:02}:{:02}",time/60,time%60)
-    } else {format!("Disabilities: {active}  |  Timer off")};
-    let text=if s.has(8) && s.task_left>0 {
-        format!("{line} | Crouch: {}s",s.task_left/20)
-    } else {line};
-    if let Some(p)=host.player(id){let _=p.action_bar(host,Text::literal(text));}
+fn task_text(s:&State)->String{
+    let label=match (s.ru,s.task){
+        (true,1)=>"Присядь",(true,2)=>"Прыгни",(true,3)=>"Добудь камень",(true,4)=>"Поставь землю",
+        (false,1)=>"Crouch",(false,2)=>"Jump",(false,3)=>"Mine stone",(false,4)=>"Place dirt",_=>"—",
+    };
+    format!("{label} {}/{} • {}s",s.task_progress,s.task_target,(s.task_left+19)/20)
 }
-fn test_pose(host:&mut dyn ServerHost,name:&str,predicate:&str)->bool {
-    run(host,format!("execute if entity @a[name={name},predicate=disabilities:{predicate}]"))
+fn task_stat(host:&dyn ServerHost,p:PlayerRef,task:u32)->i32{
+    match task{
+        2=>p.stat(host,StatType::Custom,"minecraft:jump").unwrap_or(0),
+        3=>p.stat(host,StatType::Mined,"minecraft:stone").unwrap_or(0),
+        4=>p.stat(host,StatType::Used,"minecraft:dirt").unwrap_or(0),_=>0
+    }
+}
+fn offhand(host:&mut dyn ServerHost,id:u128,s:&State){
+    if !s.has(9){return;}
+    let Some(p)=host.player(id) else{return;};
+    let Some(slots)=p.inventory_slots(host) else{return;};
+    let Some((_,stack))=slots.iter().find(|(i,_)|*i==40) else{return;};
+    let stack=stack.clone();
+    let empty=(0..36).find(|i|!slots.iter().any(|(slot,_)|slot==i));
+    if let Some(slot)=empty{
+        if p.set_inventory_slot(host,40,None).is_ok(){
+            if p.set_inventory_slot(host,slot,Some(stack.clone())).is_err(){let _=p.set_inventory_slot(host,40,Some(stack));}
+        }
+    }else if !s.has(27) && p.set_inventory_slot(host,40,None).is_ok(){
+        match p.drop_stack(host,stack.clone(),false){
+            Ok(None)=>{},_=>{let _=p.set_inventory_slot(host,40,Some(stack));}
+        }
+    }
+}
+fn shuffle_inventory(host:&mut dyn ServerHost,p:PlayerRef,s:&mut State){
+    let Some(slots)=p.inventory_slots(host)else{return;};
+    let mut choices:Vec<_>=(0..36).collect();
+    // Never hide or displace the controller; it remains the escape hatch.
+    choices.retain(|i|!slots.iter().any(|(slot,v)|slot==i&&v.item().id(host)=="disabilities:controller"));
+    if choices.len()<2{return;}
+    let a=choices.remove(s.random(choices.len() as u32) as usize);
+    let b=choices[s.random(choices.len() as u32) as usize];
+    let sa=slots.iter().find(|(i,_)|*i==a).map(|(_,x)|x.clone());
+    let sb=slots.iter().find(|(i,_)|*i==b).map(|(_,x)|x.clone());
+    if sa.is_none()&&sb.is_none(){return;}
+    if p.set_inventory_slot(host,a,sb.clone()).is_ok(){
+        if p.set_inventory_slot(host,b,sa.clone()).is_err(){let _=p.set_inventory_slot(host,a,sa);}
+    }
+}
+fn sugar_damage(item:&str)->u32{
+    match item.strip_prefix("minecraft:").unwrap_or(item){
+        "honey_bottle"|"cookie"|"pumpkin_pie"=>20,
+        "apple"|"golden_apple"|"enchanted_golden_apple"|"melon_slice"|"chorus_fruit"|"beetroot"=>10,
+        "carrot"|"golden_carrot"|"sweet_berries"|"glow_berries"|"bread"|"milk_bucket"|"beetroot_soup"|"rabbit_stew"=>4,
+        "potato"|"baked_potato"|"poisonous_potato"|"mushroom_stew"|"suspicious_stew"|"dried_kelp"=>1,_=>0
+    }
 }
 fn tick_player(host:&mut dyn ServerHost,id:u128){
-    if host.player(id).is_none(){return;}
-    let Some(mut s)=snapshot(id) else {return;};
+    let Some(p)=host.player(id)else{return;};
+    let Some(mut s)=state_for(host,id)else{return;};
+    if p.is_creative(host)==Some(true)||p.is_spectator(host)==Some(true){return;}
+    let entity=p.entity();
+    let crouching=entity.is_crouching(host).unwrap_or(false);
+    let sprinting=entity.is_sprinting(host).unwrap_or(false);
+    let grounded=entity.on_ground(host).unwrap_or(true);
     if !valid_name(&s.name){return;}
     s.elapsed=s.elapsed.wrapping_add(20);
     if s.timer && s.remaining<=20 {
@@ -229,47 +358,68 @@ fn tick_player(host:&mut dyn ServerHost,id:u128){
     let t=s.elapsed;
     // Continuous effects expire on their own when the challenge is removed.
     if s.has(0){effect(host,&name,"blindness",2,0);}
-    if s.has(7) && t%1200==0 {
-        s.cancer_loss=(s.cancer_loss+1).min(16);
+    if s.has(7) && s.random(135)==0 {
+        s.cancer_loss=(s.cancer_loss+1).min(14);
         attr(host,&name,"max_health","health_loss",-(s.cancer_loss as f64),"add_value",true);
     }
     if s.has(4) && s.random(100)<3 {
         let _=run(host,format!("execute as {name} at @s run playsound minecraft:ambient.cave master @s ~ ~ ~ 0.25 1"));
         let _=run(host,format!("execute as {name} at @s run particle minecraft:smoke ^ ^1 ^3 0.15 0.2 0.15 0.01 8 normal @s"));
     }
-    if s.has(6) && s.random(160)==0 {
-        effect(host,&name,"slowness",3,2);effect(host,&name,"weakness",3,0);
+    let hungry=p.food(host).is_some_and(|f|f.level<=10);
+    if s.has(6) && s.episode==0 && s.random(if hungry{15}else{160})==0 {
+        s.episode=100;
+    }
+    if s.has(16) && s.episode==0 && s.random(100)==0 {s.episode=80;}
+    if s.episode>0{
+        s.episode=s.episode.saturating_sub(20);
+        effect(host,&name,"slowness",2,4);
+        effect(host,&name,"weakness",2,0);
     }
     if s.has(8) {
-        if s.task_left==0 && s.random(90)==0 {s.task=1;s.task_left=200;}
-        if s.task_left>0 {
-            if test_pose(host,&name,"crouching"){s.task_left=0;}
-            else {s.task_left=s.task_left.saturating_sub(20);if s.task_left==0 {effect(host,&name,"weakness",5,0);}}
+        if s.task_left==0 && s.random(90)==0 {
+            s.task=1+s.random(4);s.task_left=600;
+            s.task_target=2+s.random(4);s.task_progress=0;
+            s.task_baseline=task_stat(host,p,s.task);
+        }
+        if s.task_left>0{
+            if s.task==1 && crouching && !s.was_crouching{s.task_progress+=1;}
+            else if s.task>=2{s.task_progress=task_stat(host,p,s.task).saturating_sub(s.task_baseline).max(0) as u32;}
+            if s.task_progress>=s.task_target{s.task_left=0;}
+            else{s.task_left=s.task_left.saturating_sub(20);if s.task_left==0{let _=run(host,format!("damage {name} 2 minecraft:generic"));}}
         }
     }
+    s.was_crouching=crouching;
     if s.has(14) {
-        if test_pose(host,&name,"sprinting"){s.sprint=(s.sprint+20).min(200);}
+        if sprinting{s.sprint=(s.sprint+20).min(400);}
         else{s.sprint=s.sprint.saturating_sub(40);}
-        if s.sprint>=100 {effect(host,&name,"slowness",2,1);effect(host,&name,"weakness",2,0);}
+        if s.sprint>=200 {effect(host,&name,"slowness",2,1);let _=run(host,format!("damage {name} 2 minecraft:drown"));}
     }
-    if s.has(16) && s.random(100)==0 {effect(host,&name,"slowness",3,4);effect(host,&name,"weakness",3,0);}
+    if s.has(9){offhand(host,id,&s);}
+    if s.has(13){
+        s.shuffle_wait=s.shuffle_wait.saturating_sub(1);
+        if s.shuffle_wait==0{s.shuffle_wait=30+s.random(90);shuffle_inventory(host,p,&mut s);}
+    }
+    if s.has(10)&&grounded{
+        let _=entity.set_velocity(host,[0.0,entity.velocity(host).map_or(0.0,|v|v[1]),0.0]);
+    }
+    s.was_grounded=grounded;
     if s.has(18) && t%40==0 {
-        for (x,z) in [(0,0),(1,0),(-1,0),(0,1),(0,-1)] {
-            if run(host,format!("execute as {name} at @s if block ~{x} ~ ~{z} #minecraft:flowers run effect give @s minecraft:poison 3 0 true")){break;}
-        }
+        'pollen: for x in -2..=2{for y in -1..=1{for z in -2..=2{
+            if x*x+y*y+z*z>4{continue;}
+            if run(host,format!("execute as {name} at @s if block ~{x} ~{y} ~{z} #minecraft:flowers run effect give @s minecraft:poison 5 0 true")){break 'pollen;}
+        }}}
     }
     if s.has(22) && s.random(20)==0 {
         let slot=s.random(9) as usize;
         if let Some(p)=host.player(id){let _=p.set_selected_slot(host,slot);}
     }
-    if s.motion {
-        let shake=(s.has(15)&&s.random(25)==0)||(s.has(17)&&s.random(3)==0)||(s.has(23)&&s.random(60)==0);
-        if shake {let yaw=s.random(5) as i32-2;let _=run(host,format!("execute as {name} at @s run tp @s ~ ~ ~ ~{yaw} ~"));}
-        if s.has(24)&&s.random(100)==0{effect(host,&name,"nausea",5,0);}
+    if s.has(23)&&s.random(100)==0{
+        say(host,id,if s.ru{"[Игровое ограничение] Случайный тик"}else{"[Challenge] Random tic"});
     }
-    if s.has(23)&&s.random(100)==0 {say(host,id,"[Challenge] Random tic");}
+    if s.has(24)&&s.motion&&s.random(100)==0{effect(host,&name,"nausea",5,0);}
     modifiers(host,&s,old);
-    status(host,id,&s);
+    persist(host,id,&s);
     if let Ok(mut states)=STATES.lock(){states.insert(id,s);}
 }
 #[derive(Default)]
@@ -290,9 +440,8 @@ impl Hooks for Mod {
     fn player_logged_in(&self,host:&mut dyn ServerHost,event:&mut PlayerLoggedInEvent<'_>) {
         let name=event.name.to_string();
         if !valid_name(&name){return;}
-        if let Ok(mut states)=STATES.lock(){states.insert(event.player,State::new(name.clone(),event.player));}
-        // Clear our own stale attribute IDs left by a previous interrupted session.
-        if let Some(s)=snapshot(event.player){modifiers(host,&s,u32::MAX);}
+        if let Ok(mut states)=STATES.lock(){states.remove(&event.player);}
+        if let Some(mut s)=state_for(host,event.player){modifiers(host,&s,!s.mask);s.applied=s.mask;persist(host,event.player,&s);if let Ok(mut states)=STATES.lock(){states.insert(event.player,s);}}
         let _=run(host,format!("execute unless items entity {name} hotbar.* disabilities:controller unless items entity {name} inventory.* disabilities:controller unless items entity {name} weapon.offhand disabilities:controller run give {name} disabilities:controller"));
     }
     fn server_tick(&self,host:&mut dyn ServerHost,event:&mut ServerTickEvent<'_>){
@@ -300,14 +449,19 @@ impl Hooks for Mod {
         use std::sync::atomic::{AtomicU32,Ordering};
         static TICKS:AtomicU32=AtomicU32::new(0);
         if TICKS.fetch_add(1,Ordering::Relaxed)%20!=0{return;}
-        let ids:Vec<_>=STATES.lock().map(|s|s.keys().copied().collect()).unwrap_or_default();
+        let mut ids:Vec<_>=STATES.lock().map(|s|s.keys().copied().collect()).unwrap_or_default();
+        for p in host.players().server_players(){if !ids.contains(&p.uuid()){ids.push(p.uuid());}}
         for id in ids{tick_player(host,id);}
     }
     fn menu_clicked(&self,host:&mut dyn ServerHost,event:&mut MenuClickedEvent<'_>){
         if event.slot<0 || event.slot>=MENU_SLOTS as i32{return;}
         let Some(s)=snapshot(event.uuid) else{return;};
         if s.window!=Some(event.window){return;}
-        apply_slot(host,event.uuid,event.slot as usize);
+        if event.slot<30 && event.button==1{
+            let mut next=s.clone();next.excluded^=1u32<<(event.slot as u32);
+            if let Ok(mut states)=STATES.lock(){states.insert(event.uuid,next.clone());}
+            persist(host,event.uuid,&next);refresh(host,event.uuid);
+        }else{apply_slot(host,event.uuid,event.slot as usize);}
     }
     fn server_chat(&self,host:&mut dyn ServerHost,event:&mut ServerChatEvent<'_>)->Flow{
         let text=event.raw_text.trim();
@@ -340,12 +494,117 @@ impl Hooks for Mod {
         if event.entity.is_some(){return;}
         let Some(p)=host.players().acting_player() else{return;};
         let Some(name)=p.name(host) else{return;};
-        let Some(s)=STATES.lock().ok().and_then(|states|states.values().find(|s|s.name==name).cloned()) else{return;};
+        let Some(s)=snapshot(p.uuid()) else{return;};
         let item=event.stack.item().id(host);
-        if s.has(3)&&matches!(item.as_ref(),"minecraft:cookie"|"minecraft:pumpkin_pie"|"minecraft:honey_bottle"|"minecraft:sweet_berries"|"minecraft:glow_berries"|"minecraft:cake"){
-            let _=run(host,format!("damage {name} 2 minecraft:generic"));
+        if s.has(3){let amount=sugar_damage(item.as_ref());if amount>0{let _=run(host,format!("damage {name} {amount} minecraft:generic"));}}
+        if s.has(28)&&matches!(item.as_ref(),"minecraft:milk_bucket"|"minecraft:pumpkin_pie"){let _=run(host,format!("damage {name} 1000 minecraft:generic"));}
+    }
+    fn player_logged_out(&self,_host:&mut dyn ServerHost,event:&mut PlayerLoggedOutEvent<'_>){
+        if let Ok(mut states)=STATES.lock(){states.remove(&event.player);}
+    }
+    fn player_respawned(&self,host:&mut dyn ServerHost,event:&mut PlayerRespawnedEvent<'_>){
+        if let Some(mut s)=state_for(host,event.player){modifiers(host,&s,!s.mask);s.applied=s.mask;s.episode=0;persist(host,event.player,&s);if let Ok(mut states)=STATES.lock(){states.insert(event.player,s);}}
+    }
+    fn can_player_sleep(&self,_host:&mut dyn ServerHost,event:&mut CanPlayerSleepEvent<'_>){
+        if snapshot(event.player).is_some_and(|s|s.has(19)){*event.problem=Some("other_problem".into());}
+    }
+    fn player_swap_hands(&self,_host:&mut dyn ServerHost,event:&mut PlayerSwapHandsEvent<'_>)->Flow{
+        if snapshot(event.player).is_some_and(|s|s.has(9)){Flow::Cancel}else{Flow::Continue}
+    }
+    fn item_toss(&self,host:&mut dyn ServerHost,event:&mut ItemTossEvent)->Flow{
+        if !snapshot(event.player).is_some_and(|s|s.has(27)){return Flow::Continue;}
+        let Some(p)=host.player(event.player)else{return Flow::Continue;};
+        let Some(stack)=event.item.stack(host)else{return Flow::Continue;};
+        let Some(slots)=p.inventory_slots(host)else{return Flow::Continue;};
+        // Cancel only AFTER successfully restoring the stack. If the inventory is full,
+        // leave the item entity alone; the challenge must never delete an item.
+        for (slot,old) in &slots{
+            if *slot>=36 || !old.is_stackable_with(&stack){continue;}
+            let mut merged=old.clone();
+            let cap=host.max_stack_size(old.item()).unwrap_or(64);
+            if old.count().saturating_add(stack.count())<=cap&&merged.grow(stack.count()).is_ok()&&p.set_inventory_slot(host,*slot,Some(merged)).is_ok(){return Flow::Cancel;}
         }
-        if s.has(28)&&item=="minecraft:milk_bucket"{let _=run(host,format!("damage {name} 1000 minecraft:generic"));}
+        if let Some(slot)=(0..36).find(|i|!slots.iter().any(|(j,_)|i==j)){
+            if p.set_inventory_slot(host,slot,Some(stack)).is_ok(){return Flow::Cancel;}
+        }
+        Flow::Continue
+    }
+    fn client_tick_post(&self,host:&mut dyn ClientHost,_:&mut ClientTickPostEvent){
+        CLIENT_TICKS.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+        let state=if let Some(p)=host.local_player(){
+            SAVE.get_existing(host,Holder::Player(p.uuid())).ok().flatten().or_else(||snapshot(p.uuid()))
+        }else{None};
+        if let Ok(mut value)=CLIENT.lock(){*value=state;}
+    }
+    fn play_level_sound_at_position(&self,host:HostSide<'_>,_:&mut PlayLevelSoundAtPositionEvent<'_>)->Flow{
+        if matches!(host,HostSide::Client(_))&&client_has(2){Flow::Cancel}else{Flow::Continue}
+    }
+    fn play_level_sound_at_entity(&self,host:HostSide<'_>,_:&mut PlayLevelSoundAtEntityEvent<'_>)->Flow{
+        if matches!(host,HostSide::Client(_))&&client_has(2){Flow::Cancel}else{Flow::Continue}
+    }
+    fn client_chat_received(&self,_host:&mut dyn ClientHost,event:&mut ClientChatReceivedEvent<'_>)->Flow{
+        if !event.system && client_has(11){event.message.style.obfuscated=Some(true);}
+        Flow::Continue
+    }
+    fn movement_input(&self,_host:&dyn ClientHost,event:&mut MovementInputEvent<'_>){
+        let Some(s)=client()else{return;};
+        if s.has(0){event.sprint=false;}
+        if s.episode>0{
+            event.forward=0.0;event.strafe=0.0;event.jump=false;event.sprint=false;
+            event.forward_key=false;event.backward_key=false;event.left_key=false;event.right_key=false;
+        }else if s.motion&&s.has(15){
+            let t=CLIENT_TICKS.load(std::sync::atomic::Ordering::Relaxed);
+            if t%101<4{event.strafe=0.7;}
+        }
+    }
+    fn camera_shake(&self,_host:&dyn ClientHost,event:&mut CameraShakeEvent<'_>){
+        let Some(s)=client()else{return;};
+        if !s.motion{return;}
+        let t=CLIENT_TICKS.load(std::sync::atomic::Ordering::Relaxed) as f32+event.partial;
+        if s.has(26){event.shake.roll+=7.0;}
+        if s.has(17){event.shake.yaw+=(t*0.8).sin()*0.5;event.shake.pitch+=(t*1.1).cos()*0.5;}
+        if s.has(23)&&((t as u32)%301)<6{event.shake.yaw+=(t*0.5).sin()*3.0;}
+        if s.has(24)&&((t as u32)%1600)<160{event.shake.roll+=(t*0.06).sin()*8.0;}
+    }
+    fn render_arm(&self,_host:&dyn ClientHost,event:&mut RenderArmEvent<'_>)->Flow{
+        if event.left&&client_has(9){Flow::Cancel}else{Flow::Continue}
+    }
+    fn render_player_pre(&self,_host:&dyn ClientHost,event:&mut RenderPlayerPreEvent<'_>)->Flow{
+        // Only our local player's challenge changes the model in this client.
+        if event.who.local{
+            if client_has(9){event.hidden.hide(HumanoidPart::LeftArm);}
+            if client_has(10){event.hidden.hide(HumanoidPart::LeftLeg);}
+        }
+        Flow::Continue
+    }
+    fn render_living_pre(&self,host:&dyn ClientHost,event:&mut RenderLivingPreEvent<'_>)->Flow{
+        if !client_has(25)||event.entity.kind=="minecraft:player"{return Flow::Continue;}
+        // A uniform neutral marker replaces the mob model; never disguise players.
+        let Some(key)=host.block_key("minecraft:gray_wool")else{return Flow::Continue;};
+        event.draw.push();event.draw.translate([-0.25,0.0,-0.25]);event.draw.scale([0.5,1.0,0.5]);
+        let drawn=event.draw.block(key,&[]);event.draw.pop();
+        if drawn{Flow::Cancel}else{Flow::Continue}
+    }
+    fn render_gui_post(&self,_host:&dyn ClientHost,event:&mut RenderGuiPostEvent<'_>){
+        let Some(s)=client()else{return;};
+        let [w,h]=event.draw.size();
+        if s.has(16)&&s.episode>0{event.draw.fill([0.0,0.0,w,h],0xcc101010);}
+        if !s.hud||s.has(29){return;}
+        let seconds=s.remaining/20;
+        let timer=if s.timer{format!("{:02}:{:02}",seconds/60,seconds%60)}else{if s.ru{"Выключен".into()}else{"Paused".into()}};
+        let heading=format!("{} • {}",if s.ru{"Ограничения"}else{"Challenges"},timer);
+        let mut lines=vec![heading];
+        for n in 0..30{if s.has(n){lines.push(s.title(n).to_owned());}}
+        if s.has(8)&&s.task_left>0{lines.push(task_text(&s));}
+        if s.has(14){lines.push(format!("{}: {}%",if s.ru{"Дыхание"}else{"Breath"},100-s.sprint.min(200)/2));}
+        // Fit the top-right overlay to the mobile viewport, limiting the visible list.
+        let max_rows=((h-30.0)/10.0).max(2.0) as usize;
+        if lines.len()>max_rows{let rest=lines.len()-max_rows+1;lines.truncate(max_rows-1);lines.push(format!("+{rest}"));}
+        let width=lines.iter().map(|l|event.draw.text_width(l)).fold(0.0f32,f32::max).min((w-10.0).max(40.0));
+        let x=(w-width-9.0).max(3.0);
+        event.draw.fill([x-3.0,4.0,width+6.0,lines.len() as f32*10.0+6.0],0x990c0c0c);
+        for (i,line) in lines.iter().enumerate(){event.draw.text(line,[x,7.0+i as f32*10.0],if i==0{0xffeeeeee}else{0xffcccccc},true);}
+
     }
 }
 
