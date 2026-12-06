@@ -34,7 +34,12 @@ jobs:
         run: cargo check --manifest-path mods/disabilities/Cargo.toml --target wasm32-unknown-unknown
       - name: Build and pack the WASM mod
         working-directory: mods/disabilities
-        run: ../../target/debug/cargo-horizon-mod build-local-wasm
+        run: |
+          # The companion shader is a separate package, not an hmod resource.
+          staging="$(mktemp -d "$RUNNER_TEMP/disabilities-shader.XXXXXX")"
+          mv shader-companion "$staging/"
+          trap 'mv "$staging/shader-companion" ./shader-companion; rmdir "$staging"' EXIT
+          ../../target/debug/cargo-horizon-mod build-local-wasm
       - name: Validate built package
         run: |
           target/debug/cargo-horizon-mod check mods/disabilities/target/horizon-mod/disabilities.hmod
@@ -60,7 +65,9 @@ jobs:
           with zipfile.ZipFile(out) as z:
               assert z.testzip() is None
           PY
+      # Hold distribution until gameplay parity is independently verified.
       - uses: actions/upload-artifact@v4
+        if: ${{ vars.DISABILITIES_PARITY_VERIFIED == 'true' }}
         with:
           name: Disabilities-ZRAZEFINE-hmod
           path: |
