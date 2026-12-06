@@ -488,6 +488,13 @@ fn inventory_boxes(host:&dyn ClientHost,kind:Option<&str>)->Vec<(usize,[f32;4])>
     let total=boxes.len();
     boxes.into_iter().enumerate().filter_map(|(i,b)|Some((player_slot(kind,total,i)?,b?))).collect()
 }
+// Match the luminance of the scene post-effect for this mod's own HUD text.
+fn hud_color(argb:u32,gray:bool)->u32{
+    if !gray{return argb;}
+    let r=(argb>>16)&255;let g=(argb>>8)&255;let b=argb&255;
+    let v=(2126*r+7152*g+722*b+5000)/10000;
+    (argb&0xff000000)|(v<<16)|(v<<8)|v
+}
 fn sugar_damage(item:&str)->u32{
     match item.strip_prefix("minecraft:").unwrap_or(item){
         "honey_bottle"|"cookie"|"pumpkin_pie"=>20,
@@ -854,32 +861,32 @@ impl Hooks for Mod {
         if s.hud{
             let count=if s.has(29){"?".to_owned()}else{s.mask.count_ones().to_string()};
             let heading=if s.ru{"Ограничения"}else{"Disabilities"};
-            event.draw.text(heading,[4.0,4.0],0xffff5555,true);
-            event.draw.text(heading,[5.0,4.0],0xffff5555,true);
+            event.draw.text(heading,[4.0,4.0],hud_color(0xffff5555,s.has(1)),true);
+            event.draw.text(heading,[5.0,4.0],hud_color(0xffff5555,s.has(1)),true);
             let heading_w=event.draw.text_width(heading)+3.0;
-            event.draw.text(&format!("({count})"),[4.0+heading_w,4.0],0xffaaaaaa,true);
+            event.draw.text(&format!("({count})"),[4.0+heading_w,4.0],hud_color(0xffaaaaaa,s.has(1)),true);
             let mut y=16.0;
             if !s.has(29){
                 for n in 0..30{if s.has(n){
-                    event.draw.text(&format!("- {}",s.title(n)),[4.0,y],HUD_COLORS[n],true);y+=10.0;
+                    event.draw.text(&format!("- {}",s.title(n)),[4.0,y],hud_color(HUD_COLORS[n],s.has(1)),true);y+=10.0;
                 }}
             }
             if !s.has(29)&&s.mask.count_ones()==30{
-                event.draw.text(if s.ru{"Все получены"}else{"All acquired"},[4.0,y+2.0],0xff555555,true);
+                event.draw.text(if s.ru{"Все получены"}else{"All acquired"},[4.0,y+2.0],hud_color(0xff555555,s.has(1)),true);
             }else if !s.timer{
-                event.draw.text(if s.ru{"Таймер выключен"}else{"Timer off"},[4.0,y+2.0],0xff555555,true);
+                event.draw.text(if s.ru{"Таймер выключен"}else{"Timer off"},[4.0,y+2.0],hud_color(0xff555555,s.has(1)),true);
             }else{
                 let seconds=s.remaining/20;
                 let prefix=if s.ru{"Следующее через "}else{"Next in "};
-                event.draw.text(prefix,[4.0,y+2.0],0xffaaaaaa,true);
+                event.draw.text(prefix,[4.0,y+2.0],hud_color(0xffaaaaaa,s.has(1)),true);
                 let px=4.0+event.draw.text_width(prefix);
-                event.draw.text(&format!("{}:{:02}",seconds/60,seconds%60),[px,y+2.0],0xffffffff,true);
+                event.draw.text(&format!("{}:{:02}",seconds/60,seconds%60),[px,y+2.0],hud_color(0xffffffff,s.has(1)),true);
             }
         }
         // OCD is separate from the list and appears centered 68 pixels above the bottom.
         if s.has(8)&&s.task_left>0{
             let line=task_text(&s);let x=(w-event.draw.text_width(&line))*0.5;
-            event.draw.text(&line,[x,h-68.0],0xffffffff,true);
+            event.draw.text(&line,[x,h-68.0],hud_color(0xffffffff,s.has(1)),true);
         }
 
     }
@@ -913,6 +920,11 @@ mod tests {
         s.toggle(16);s.clear_inactive_state();assert_eq!(s.sleep_episode,0);
         s.toggle(8);s.task_left=600;s.task_target=4;s.task_progress=2;
         s.toggle(8);s.clear_inactive_state();assert_eq!((s.task_left,s.task_target,s.task_progress),(0,0,0));
+    }
+    #[test] fn grayscale_hud_preserves_alpha_and_neutral_colors(){
+        assert_eq!(hud_color(0x80ff0000,false),0x80ff0000);
+        assert_eq!(hud_color(0x80ff0000,true),0x80363636);
+        assert_eq!(hud_color(0xffaaaaaa,true),0xffaaaaaa);
     }
     #[test] fn inventory_mapping(){
         assert_eq!(player_slot(None,46,9),Some(9));
