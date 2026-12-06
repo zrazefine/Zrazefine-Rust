@@ -11,7 +11,8 @@ use mod_api::{
     PlayerLoggedOutEvent, PlayerRespawnedEvent, LivingRef, ActiveEffect, PlayerRef, StatType,
     AttributeModifier, AttributeOperation, ModifierLifetime,
     Identifier, ModelRef, ModelInstance, ModelBakingCompletedEvent, StandaloneModelsEvent,
-    RenderLevelStage, RenderLevelStageEvent, GuiLayerPreEvent, GuiRenderPostEvent,
+    RenderLevelStage, RenderLevelStageEvent, GuiLayerPreEvent, GuiLayerPostEvent, GuiRenderPostEvent,
+    ScreenRenderPostEvent, ScreenMouseButtonPressedPreEvent,
 
 };
 use std::collections::BTreeMap;
@@ -30,7 +31,7 @@ const HUD_COLORS:[u32;30]=[
 struct Condition { id: &'static str, en: &'static str, ru: &'static str, supported: bool, approximate: bool }
 const CONDITIONS: [Condition; 30] = [
     Condition { id: "blind", en: "Blind", ru: "Слепота", supported: true, approximate: false },
-    Condition { id: "color_blind", en: "Color Blind", ru: "Дальтонизм", supported: false, approximate: false },
+    Condition { id: "color_blind", en: "Color Blind", ru: "Дальтонизм", supported: true, approximate: false },
     Condition { id: "deaf", en: "Deaf", ru: "Глухота", supported: true, approximate: true },
     Condition { id: "diabetes", en: "Diabetes", ru: "Диабет", supported: true, approximate: true },
     Condition { id: "schizophrenia", en: "Schizophrenia", ru: "Шизофрения (игровой эффект)", supported: true, approximate: true },
@@ -85,6 +86,9 @@ struct State {
     was_grounded: bool,
     episode: u32,
     shuffle_wait: u32,
+    hidden_slots: u64,
+    hidden_epoch: u32,
+    hidden_items: Vec<Option<String>>,
     excluded: u32,
 }
 impl State {
@@ -94,7 +98,7 @@ impl State {
             motion: false, window: None, applied: 0, cancer_loss: 0, sprint: 0,
             task: 0, task_left: 0, task_baseline: 0, task_target: 0, task_progress: 0,
             was_crouching: false, was_grounded: true, episode: 0, shuffle_wait: 60,
-            excluded: 0 }
+            hidden_slots:0,hidden_epoch:0,hidden_items:vec![None;36],excluded: 0 }
     }
     fn has(&self, n: usize) -> bool { self.mask & (1u32 << n) != 0 }
     fn toggle(&mut self, n: usize) {
@@ -142,7 +146,9 @@ static SAVE:AttachmentType<State>=AttachmentType{
             ("task".into(),Tag::Int(s.task as i32)),("task_left".into(),Tag::Int(s.task_left as i32)),
             ("task_baseline".into(),Tag::Int(s.task_baseline)),("task_target".into(),Tag::Int(s.task_target as i32)),
             ("task_progress".into(),Tag::Int(s.task_progress as i32)),("episode".into(),Tag::Int(s.episode as i32)),
-            ("elapsed".into(),Tag::Int((s.elapsed%2_000_000_000) as i32))
+            ("elapsed".into(),Tag::Int((s.elapsed%2_000_000_000) as i32)),
+            ("hidden_slots".into(),Tag::Long(s.hidden_slots as i64)),
+            ("hidden_epoch".into(),Tag::Int(s.hidden_epoch as i32))
         ].into()),
         decode:|data| {
             let mut s=State::new(String::new(),1);
@@ -163,6 +169,8 @@ static SAVE:AttachmentType<State>=AttachmentType{
             s.task_progress=saved_number(data,"task_progress",0).clamp(0,32) as u32;
             s.episode=saved_number(data,"episode",0).clamp(0,200) as u32;
             s.elapsed=saved_number(data,"elapsed",0).max(0) as u32;
+            s.hidden_slots=match data.get(&"hidden_slots".into()){Some(Tag::Long(n))=>*n as u64&((1u64<<36)-1),_=>0};
+            s.hidden_epoch=saved_number(data,"hidden_epoch",0) as u32;
             Ok(s)
         },
     }),copy_on_death:true,sync:true,
@@ -229,6 +237,8 @@ fn state_for(host: &mut dyn ServerHost, uuid: u128) -> Option<State> {
     if !valid_name(&name) { return None; }
     let mut loaded=SAVE.get_existing(host,Holder::Player(uuid)).ok().flatten().unwrap_or_else(||State::new(name.clone(),uuid));
     loaded.name=name;loaded.rng=((uuid^(uuid>>64)) as u64)|1;
+    // Hidden slot identities are session-local. Do not retain obsolete masks on reconnect.
+    loaded.hidden_slots=0;loaded.hidden_epoch=loaded.hidden_epoch.wrapping_add(1);
     loaded.applied=0;loaded.window=None;
     let mut states=STATES.lock().ok()?;
     Some(states.entry(uuid).or_insert(loaded).clone())
@@ -255,6 +265,11 @@ fn attr(host: &mut dyn ServerHost, name: &str, attr: &str, key: &str, amount: f6
     }else{
         let _=living.remove_attribute_modifier(host,&attribute,&id);
     }
+}
+fn grayscale(host:&mut dyn ServerHost,s:&State){
+    // Use the existing vanilla 26.3 server post-effect route. Never clear another pack's effects.
+    let action=if s.has(1){"add"}else{"remove"};
+    let _=run(host,format!("posteffect {action} {} disabilities:grayscale",s.name));
 }
 fn modifiers(host: &mut dyn ServerHost, s: &State, old: u32) {
     let changed = s.mask ^ old;
@@ -343,12 +358,14 @@ fn apply_slot(host: &mut dyn ServerHost,id:u128,slot:usize) {
     if !next.has(7) { next.cancer_loss=0; }
     if !next.has(8) { next.task_left=0; }
     if !next.has(14) { next.sprint=0; }
+    if !next.has(13){next.hidden_slots=0;next.hidden_items.fill(None);}
     if !next.has(6)&&!next.has(16){next.episode=0;}
     // Save first, and let the next tick retry transient attributes if the host refused them.
     next.applied=before.applied;
     if let Ok(mut states)=STATES.lock(){states.insert(id,next.clone());}
     persist(host,id,&next);
     modifiers(host,&next,before.mask);
+    if before.has(1)!=next.has(1){grayscale(host,&next);}
     if before.has(14)&&!next.has(14){
         if let Some(p)=host.player(id){
             let e=p.entity();
@@ -390,18 +407,71 @@ fn offhand(host:&mut dyn ServerHost,id:u128,s:&State){
 }
 fn shuffle_inventory(host:&mut dyn ServerHost,p:PlayerRef,s:&mut State){
     let Some(slots)=p.inventory_slots(host)else{return;};
-    let mut choices:Vec<_>=(0..36).collect();
-    // Never hide or displace the controller; it remains the escape hatch.
-    choices.retain(|i|!slots.iter().any(|(slot,v)|slot==i&&v.item().id(host)=="disabilities:controller"));
-    if choices.len()<2{return;}
-    let a=choices.remove(s.random(choices.len() as u32) as usize);
-    let b=choices[s.random(choices.len() as u32) as usize];
+    let selected=p.selected_slot(host).unwrap_or(0) as u32;
+    let occupied:Vec<u32>=slots.iter().filter(|(i,v)|*i<36&&*i!=selected&&v.item().id(host)!="disabilities:controller").map(|(i,_)|*i).collect();
+    if occupied.is_empty(){return;}
+    let a=occupied[s.random(occupied.len() as u32) as usize];
     let sa=slots.iter().find(|(i,_)|*i==a).map(|(_,x)|x.clone());
+    let Some(first)=sa.clone()else{return;};
+    let different:Vec<_>=occupied.into_iter().filter(|i|*i!=a&&slots.iter().any(|(slot,v)|slot==i&&(!v.is_stackable_with(&first)||v.count()!=first.count()))).collect();
+    let empty:Vec<u32>=(0..36).filter(|i|*i!=selected&&!slots.iter().any(|(j,_)|j==i)).collect();
+    let pool=if !different.is_empty()&&(empty.is_empty()||s.random(2)==0){&different}else{&empty};
+    if pool.is_empty(){return;}
+    let b=pool[s.random(pool.len() as u32) as usize];
     let sb=slots.iter().find(|(i,_)|*i==b).map(|(_,x)|x.clone());
-    if sa.is_none()&&sb.is_none(){return;}
     if p.set_inventory_slot(host,a,sb.clone()).is_ok(){
         if p.set_inventory_slot(host,b,sa.clone()).is_err(){let _=p.set_inventory_slot(host,a,sa);}
+        else{
+            s.hidden_epoch=s.hidden_epoch.wrapping_add(1);
+            for (slot,value) in [(a,sb),(b,sa)]{
+                s.hidden_items[slot as usize]=value.as_ref().map(|v|v.item().id(host));
+                if value.is_some(){s.hidden_slots|=1u64<<slot;}else{s.hidden_slots&=!(1u64<<slot);}
+            }
+        }
     }
+}
+fn prune_hidden(host:&dyn ServerHost,p:PlayerRef,s:&mut State){
+    if !s.has(13){s.hidden_slots=0;return;}
+    let Some(slots)=p.inventory_slots(host)else{return;};
+    let selected=p.selected_slot(host).unwrap_or(0);
+    for i in 0..36{
+        if s.hidden_slots&(1u64<<i)==0{continue;}
+        let current=slots.iter().find(|(j,_)|*j as usize==i).map(|(_,v)|v.item().id(host));
+        if i==selected||current.is_none()||current!=s.hidden_items[i]{s.hidden_slots&=!(1u64<<i);s.hidden_items[i]=None;}
+    }
+}
+static REVEALED:Mutex<(u32,u64)>=Mutex::new((0,0));
+static FULL_GUI_HEIGHT:std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::new(0);
+fn hidden_client(s:&State)->u64{
+    if !s.has(13){return 0;}
+    let Ok(mut r)=REVEALED.lock()else{return s.hidden_slots;};
+    if r.0!=s.hidden_epoch{*r=(s.hidden_epoch,0);}
+    s.hidden_slots&!r.1
+}
+fn reveal_client(s:&State,slot:usize){
+    if slot>=36{return;}
+    if let Ok(mut r)=REVEALED.lock(){
+        if r.0!=s.hidden_epoch{*r=(s.hidden_epoch,0);}
+        r.1|=1u64<<slot;
+    }
+}
+// The supported vanilla screen mapping is independent of panel size or mobile GUI scale.
+fn player_slot(menu:Option<&str>,total:usize,index:usize)->Option<usize>{
+    if menu.is_none()||menu==Some("inventory"){
+        return match index{9..=35=>Some(index),36..=44=>Some(index-36),_=>None};
+    }
+    let kind=menu?;
+    if !(kind.contains("generic_9x")||kind.contains("shulker_box")||kind.contains("generic_3x3")){return None;}
+    let offset=total.checked_sub(36)?;
+    let index=index.checked_sub(offset)?;
+    match index{0..=26=>Some(index+9),27..=35=>Some(index-27),_=>None}
+}
+fn inventory_boxes(host:&dyn ClientHost,kind:Option<&str>)->Vec<(usize,[f32;4])>{
+    let Some(p)=host.local_player()else{return vec![];};
+    let Some(menu)=p.container_menu(host)else{return vec![];};
+    let Some(boxes)=menu.slot_boxes(host)else{return vec![];};
+    let total=boxes.len();
+    boxes.into_iter().enumerate().filter_map(|(i,b)|Some((player_slot(kind,total,i)?,b?))).collect()
 }
 fn sugar_damage(item:&str)->u32{
     match item.strip_prefix("minecraft:").unwrap_or(item){
@@ -476,9 +546,10 @@ fn tick_player(host:&mut dyn ServerHost,id:u128){
     }
     if s.has(9){offhand(host,id,&s);}
     if s.has(13){
-        s.shuffle_wait=s.shuffle_wait.saturating_sub(1);
-        if s.shuffle_wait==0{s.shuffle_wait=30+s.random(90);shuffle_inventory(host,p,&mut s);}
-    }
+        // 1/1200 per original game tick ≈ 1/60 per one-second effects pass.
+        if s.random(60)==0{shuffle_inventory(host,p,&mut s);}
+        prune_hidden(host,p,&mut s);
+    }else{s.hidden_slots=0;}
     s.was_grounded=grounded;
     if s.has(18) && !protected && t%40==0 {
         // Read loaded blocks directly instead of recursively executing dozens of commands.
@@ -503,6 +574,7 @@ fn tick_player(host:&mut dyn ServerHost,id:u128){
     // Refresh persisted/visible state after the effects and retry transient modifiers periodically.
     let previous=if t%100==0{!s.mask}else{old};
     modifiers(host,&s,previous);
+    if (s.mask^old)&(1<<1)!=0{grayscale(host,&s);}
     persist(host,id,&s);
     if let Ok(mut states)=STATES.lock(){states.insert(id,s);}
     if granted.is_some(){refresh(host,id);}
@@ -526,7 +598,7 @@ impl Hooks for Mod {
         let name=event.name.to_string();
         if !valid_name(&name){return;}
         if let Ok(mut states)=STATES.lock(){states.remove(&event.player);}
-        if let Some(mut s)=state_for(host,event.player){modifiers(host,&s,!s.mask);s.applied=s.mask;persist(host,event.player,&s);if let Ok(mut states)=STATES.lock(){states.insert(event.player,s);}}
+        if let Some(mut s)=state_for(host,event.player){modifiers(host,&s,!s.mask);grayscale(host,&s);s.applied=s.mask;persist(host,event.player,&s);if let Ok(mut states)=STATES.lock(){states.insert(event.player,s);}}
         let _=run(host,format!("execute unless items entity {name} hotbar.* disabilities:controller unless items entity {name} inventory.* disabilities:controller unless items entity {name} weapon.offhand disabilities:controller run give {name} disabilities:controller"));
     }
     fn server_tick(&self,host:&mut dyn ServerHost,event:&mut ServerTickEvent<'_>){
@@ -588,7 +660,7 @@ impl Hooks for Mod {
         if let Ok(mut states)=STATES.lock(){states.remove(&event.player);}
     }
     fn player_respawned(&self,host:&mut dyn ServerHost,event:&mut PlayerRespawnedEvent<'_>){
-        if let Some(mut s)=state_for(host,event.player){modifiers(host,&s,!s.mask);s.applied=s.mask;s.episode=0;persist(host,event.player,&s);if let Ok(mut states)=STATES.lock(){states.insert(event.player,s);}}
+        if let Some(mut s)=state_for(host,event.player){modifiers(host,&s,!s.mask);grayscale(host,&s);s.applied=s.mask;s.episode=0;persist(host,event.player,&s);if let Ok(mut states)=STATES.lock(){states.insert(event.player,s);}}
     }
     fn can_player_sleep(&self,_host:&mut dyn ServerHost,event:&mut CanPlayerSleepEvent<'_>){
         if snapshot(event.player).is_some_and(|s|s.has(19)){*event.problem=Some("other_problem".into());}
@@ -626,6 +698,9 @@ impl Hooks for Mod {
                 (Some(a),None)=>Some(a),(None,b)=>b,
             }
         }else{None};
+        if let Some(s)=state.as_ref(){
+            if let Some(slot)=host.local_player().and_then(|p|p.selected_slot(host)){reveal_client(s,slot);}
+        }else if let Ok(mut r)=REVEALED.lock(){*r=(0,0);}
         let apparition=state.as_ref().is_some_and(|s|s.has(4));
         if let Ok(mut a)=APPARITION.lock(){a.update(host,apparition);}
         if let Ok(mut value)=CLIENT.lock(){*value=state;}
@@ -704,6 +779,49 @@ impl Hooks for Mod {
         let y=(h*0.5+(t*1.11).cos()*4.0).round()-7.0;
         if event.draw.sprite("disabilities:gui/crosshair",[0.0,0.0,15.0,15.0],[x,y,15.0,15.0],None){Flow::Cancel}else{Flow::Continue}
     }
+    fn screen_render_post(&self,host:&dyn ClientHost,event:&mut ScreenRenderPostEvent<'_>){
+        let Some(s)=client()else{return;};
+        let mask=hidden_client(&s);
+        if mask==0||event.screen.id!="inventory"{return;}
+        for (i,[x,y,w,h]) in inventory_boxes(host,event.screen.menu){
+            if mask&(1u64<<i)!=0{
+                // Paint the empty interior only, leaving the slot frame and layout intact.
+                event.draw.fill([x,y,w,h],0xff8b8b8b);
+            }
+        }
+    }
+    fn screen_mouse_button_pressed_pre(&self,host:&dyn ClientHost,event:&mut ScreenMouseButtonPressedPreEvent<'_>)->Flow{
+        let Some(s)=client()else{return Flow::Continue;};
+        if !s.has(13)||event.screen.id!="inventory"{return Flow::Continue;}
+        let [mx,my]=event.screen.mouse;
+        for (i,[x,y,w,h]) in inventory_boxes(host,event.screen.menu){
+            if mx>=x&&mx<x+w&&my>=y&&my<y+h{reveal_client(&s,i);break;}
+        }
+        // The real click still goes to Minecraft; only its client-side hiding mask is changed.
+        Flow::Continue
+    }
+    fn gui_render_post(&self,_host:&dyn ClientHost,event:&mut GuiRenderPostEvent<'_>){
+        let [_,h]=event.batch.size();
+        FULL_GUI_HEIGHT.store(h.to_bits(),std::sync::atomic::Ordering::Relaxed);
+    }
+    fn gui_layer_post(&self,_host:&dyn ClientHost,event:&mut GuiLayerPostEvent<'_>){
+        if event.layer!="minecraft:hotbar"{return;}
+        let Some(s)=client()else{return;};
+        let mask=hidden_client(&s);
+        if mask&511==0{return;}
+        let [w,h]=event.draw.size();
+        let full=f32::from_bits(FULL_GUI_HEIGHT.load(std::sync::atomic::Ordering::Relaxed));
+        let full=if full>=h&&full-h<=66.0{full}else{h};
+        let zoom=(1.0+(full-h)/22.0).clamp(1.0,4.0);
+        let x=(w/zoom/2.0).floor()-91.0;
+        let y=(full/zoom).floor()-22.0;
+        for i in 0..9{
+            if mask&(1<<i)==0{continue;}
+            let dx=3.0+20.0*i as f32;
+            // Sample the vanilla empty slot texture, scaled to the current mobile hotbar.
+            let _=event.draw.sprite("hud/hotbar",[dx,3.0,16.0,16.0],[(x+dx)*zoom,(y+3.0)*zoom,16.0*zoom,16.0*zoom],None);
+        }
+    }
     fn render_gui_post(&self,_host:&dyn ClientHost,event:&mut RenderGuiPostEvent<'_>){
         let Some(s)=client()else{return;};
         let [w,h]=event.draw.size();
@@ -763,7 +881,16 @@ mod tests {
         assert_eq!(s.mask.count_ones(),1);
         s.timer=false;assert!(s.advance_clock(20).is_none());assert_eq!(s.remaining,INTERVAL);
     }
-    #[test] fn unsupported_is_not_enabled(){
-        let mut s=State::new("Tester".into(),2);s.toggle(1);assert!(!s.has(1));s.toggle(0);assert!(s.has(0));s.toggle(0);assert!(!s.has(0));
+    #[test] fn all_thirty_can_be_enabled(){
+        let mut s=State::new("Tester".into(),2);
+        for i in 0..30{s.toggle(i);assert!(s.has(i));}
+        assert_eq!(s.mask.count_ones(),30);
+    }
+    #[test] fn inventory_mapping(){
+        assert_eq!(player_slot(None,46,9),Some(9));
+        assert_eq!(player_slot(None,46,36),Some(0));
+        assert_eq!(player_slot(Some("minecraft:generic_9x3"),63,27),Some(9));
+        assert_eq!(player_slot(Some("minecraft:generic_9x3"),63,54),Some(0));
+        assert_eq!(player_slot(Some("minecraft:generic_9x3"),63,2),None);
     }
 }
