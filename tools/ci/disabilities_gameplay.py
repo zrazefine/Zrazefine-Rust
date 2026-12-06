@@ -30,12 +30,32 @@ def verify(driver):
     command('dis remove @a all', '0 active')
     command('dis give @a short', '1 active')
     command('dis list @a', 'Short')
+    command('attribute @p minecraft:scale get', '0.83')
     command('dis timer 0.05', 'Timer set')
     driver('wait', ticks=65)
     command('dis timer off', 'Timer off.')
     command('dis remove @a short', '1 active')
     command('dis reset', 'Run reset.')
     command('dis list @a', 'none')
+
+    # Check the resolved world registries and real HP, not only command announcements.
+    driver('command', command='gamemode survival @a')
+    driver('command', command='gamerule minecraft:natural_health_regeneration false')
+    driver('wait', ticks=5)
+    health = driver('state')['player']['health']
+    assert health > 4, health
+    driver('command', command='damage @p 2 disabilities:asthma')
+    driver('wait', ticks=4)
+    after = driver('state')['player']['health']
+    assert after <= health - 2, f'Custom asthma damage: {health} -> {after}'
+    driver('wait', ticks=20)
+    driver('command', command='gamemode creative @a')
+    driver('command', command='damage @p 1 disabilities:lactose')
+    driver('wait', ticks=5)
+    # Only lactose carries the original bypasses_invulnerability tag.
+    final_health = driver('state')['player']['health']
+    assert final_health < after, f'Lactose damage while creative: {after} -> {final_health}'
+
 
 
 def main():
