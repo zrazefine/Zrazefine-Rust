@@ -179,8 +179,7 @@ fn effect(host: &mut dyn ServerHost, name: &str, id: &str, seconds: u32, amplifi
     let Some(p)=host.players().player_by_name(name) else{return;};
     let Some(key)=host.effect_key(&format!("minecraft:{id}")) else{return;};
     // Keep visual effect hidden where the original uses a hidden status.
-    let mut active=ActiveEffect::new(key,(seconds*20) as i32,amplifier as i32);
-    active.visible=false;active.show_icon=false;
+    let active=ActiveEffect::new(key,(seconds*20) as i32,amplifier as i32,false,false,false);
     let _=LivingRef::new(p.entity()).add_effect(host,&active);
 }
 fn attr(host: &mut dyn ServerHost, name: &str, attr: &str, key: &str, amount: f64, op: &str, on: bool) {
@@ -401,7 +400,8 @@ fn tick_player(host:&mut dyn ServerHost,id:u128){
         if s.shuffle_wait==0{s.shuffle_wait=30+s.random(90);shuffle_inventory(host,p,&mut s);}
     }
     if s.has(10)&&grounded{
-        let _=entity.set_velocity(host,[0.0,entity.velocity(host).map_or(0.0,|v|v[1]),0.0]);
+        let vy=entity.velocity(host).map_or(0.0,|v|v[1]);
+        let _=entity.set_velocity(host,[0.0,vy,0.0]);
     }
     s.was_grounded=grounded;
     if s.has(18) && t%40==0 {
@@ -453,7 +453,7 @@ impl Hooks for Mod {
         for p in host.players().server_players(){if !ids.contains(&p.uuid()){ids.push(p.uuid());}}
         for id in ids{tick_player(host,id);}
     }
-    fn menu_clicked(&self,host:&mut dyn ServerHost,event:&mut MenuClickedEvent<'_>){
+    fn menu_clicked(&self,host:&mut dyn ServerHost,event:&mut MenuClickedEvent){
         if event.slot<0 || event.slot>=MENU_SLOTS as i32{return;}
         let Some(s)=snapshot(event.uuid) else{return;};
         if s.window!=Some(event.window){return;}
@@ -546,7 +546,7 @@ impl Hooks for Mod {
         if !event.system && client_has(11){event.message.style.obfuscated=Some(true);}
         Flow::Continue
     }
-    fn movement_input(&self,_host:&dyn ClientHost,event:&mut MovementInputEvent<'_>){
+    fn movement_input(&self,_host:&dyn ClientHost,event:&mut MovementInputEvent){
         let Some(s)=client()else{return;};
         if s.has(0){event.sprint=false;}
         if s.episode>0{
