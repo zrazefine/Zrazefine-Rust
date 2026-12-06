@@ -717,6 +717,7 @@ fn tick_player(host:&mut dyn ServerHost,id:u128){
         if s.episode>0{
             s.episode-=1;
             if s.episode==0{s.episode_guard=20;}
+            else if !protected&&s.episode%12==0{let _=run(host,format!("damage {name} 1 minecraft:generic"));}
         }else{
             let hungry=p.food(host).is_some_and(|f|f.level<10);
             let harmful=living.effects(host).is_some_and(|effects|effects.iter().any(|e|e.id.category(host)==Some(EffectCategory::Harmful)));
@@ -785,13 +786,15 @@ fn tick_player(host:&mut dyn ServerHost,id:u128){
         if s.vertigo_ticks>0{s.vertigo_ticks-=1;if t%20==0{effect(host,&name,"nausea",5,0);}}
         else if s.random(1500)==0{s.vertigo_ticks=160;s.vertigo_dir=if s.random(2)==0{-1}else{1};}
     }else{s.vertigo_ticks=0;}
-    let cake=p.stat(host,StatType::Custom,"minecraft:eat_cake_slice").unwrap_or(0);
-    let ate_cake=s.cake_baseline.is_some_and(|before|cake>before);
-    s.cake_baseline=Some(cake);
-    if ate_cake&&!protected{
-        if s.has(28){let _=run(host,format!("damage {name} 1000 minecraft:generic"));}
-        else if s.has(3){let _=run(host,format!("damage {name} 20 minecraft:generic"));}
-    }
+    if s.has(3)||s.has(28){
+        let cake=p.stat(host,StatType::Custom,"minecraft:eat_cake_slice").unwrap_or(0);
+        let ate_cake=s.cake_baseline.is_some_and(|before|cake>before);
+        s.cake_baseline=Some(cake);
+        if ate_cake&&!protected{
+            if s.has(28){let _=run(host,format!("damage {name} 1000 minecraft:generic"));}
+            else if s.has(3){let _=run(host,format!("damage {name} 20 minecraft:generic"));}
+        }
+    }else{s.cake_baseline=None;}
     // Refresh persisted/visible state after the effects and retry transient modifiers periodically.
     let previous=if t%100==0{!s.mask}else{old};
     modifiers(host,&s,previous);
@@ -877,8 +880,9 @@ impl Hooks for Mod {
         if s.has(3){let amount=sugar_damage(item.as_ref());if amount>0{let _=run(host,format!("damage {name} {amount} minecraft:generic"));}}
         if s.has(28)&&item.as_ref()=="minecraft:milk_bucket"{let _=run(host,format!("damage {name} 1000 minecraft:generic"));}
     }
-    fn player_logged_out(&self,_host:&mut dyn ServerHost,event:&mut PlayerLoggedOutEvent<'_>){
-        if let Ok(mut states)=STATES.lock(){states.remove(&event.player);}
+    fn player_logged_out(&self,host:&mut dyn ServerHost,event:&mut PlayerLoggedOutEvent<'_>){
+        let saved=STATES.lock().ok().and_then(|mut states|states.remove(&event.player));
+        if let Some(s)=saved{persist(host,event.player,&s);}
     }
     fn player_respawned(&self,host:&mut dyn ServerHost,event:&mut PlayerRespawnedEvent<'_>){
         if let Some(mut s)=state_for(host,event.player){modifiers(host,&s,!s.mask);grayscale(host,&s);s.applied=s.mask;s.episode=0;s.sleep_episode=0;s.episode_guard=100;s.last_health=None;s.cake_baseline=None;persist(host,event.player,&s);if let Ok(mut states)=STATES.lock(){states.insert(event.player,s);}}
