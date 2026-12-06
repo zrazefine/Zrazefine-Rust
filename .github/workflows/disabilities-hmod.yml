@@ -1,10 +1,5 @@
 name: Build Disabilities hmod
 on:
-  push:
-    branches: [mods/disabilities]
-    paths:
-      - '.github/workflows/disabilities-hmod.yml'
-      - 'mods/disabilities/**'
   workflow_dispatch:
 permissions:
   contents: read
