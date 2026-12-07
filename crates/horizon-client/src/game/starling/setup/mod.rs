@@ -690,6 +690,12 @@ impl Loading {
             preparer::clear();
             // The game opens its sound output with the sounds just prepared.
             self.audio = None;
+            // A failed game handoff consumes the launch options. Do not mask its actual
+            // error by attempting resource preparation again in the same iOS process.
+            #[cfg(target_os = "ios")]
+            if self.options.is_none() {
+                return;
+            }
             match self.retry() {
                 Ok(()) => self.setup.starting = true,
                 Err(e) => self.failure = Some(e.to_string()),
@@ -746,17 +752,20 @@ impl Loading {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             let available_h = h;
             form.draw(&mut ui, &mut drawn, available_h);
-            let rect = [(w - 160.).max(16.), 8., 144., 32.];
-            ui.rounded(rect[0], rect[1], rect[2], rect[3], 8., color::raised());
-            ui.text_centered(
-                Face::Semibold,
-                13.,
-                rect[0] + 72.,
-                rect[1] + 8.,
-                color::text(),
-                &horizon_client::lang::get("starling.diagnostics.title"),
-            );
-            drawn[4] = Some((rect, Action::Diagnostics));
+            #[cfg(not(target_os = "ios"))]
+            {
+                let rect = [(w - 160.).max(16.), 8., 144., 32.];
+                ui.rounded(rect[0], rect[1], rect[2], rect[3], 8., color::raised());
+                ui.text_centered(
+                    Face::Semibold,
+                    13.,
+                    rect[0] + 72.,
+                    rect[1] + 8.,
+                    color::text(),
+                    &horizon_client::lang::get("starling.diagnostics.title"),
+                );
+                drawn[4] = Some((rect, Action::Diagnostics));
+            }
             ui.finish();
             self.setup.buttons.set(drawn);
             self.setup.pond.set(None);
@@ -1014,18 +1023,21 @@ impl Loading {
             );
             drawn[0] = Some((rect, Action::Back));
         }
-        // Reports must be reachable even before sign-in or resource preparation.
-        let rect = [(w - 160.0).max(16.0), 16.0, 144.0, 36.0];
-        ui.rounded(rect[0], rect[1], rect[2], rect[3], 10.0, color::raised());
-        ui.text_centered(
-            Face::Semibold,
-            15.0,
-            rect[0] + rect[2] / 2.0,
-            rect[1] + 8.0,
-            color::text(),
-            &horizon_client::lang::get("starling.diagnostics.title"),
-        );
-        drawn[4] = Some((rect, Action::Diagnostics));
+        #[cfg(not(target_os = "ios"))]
+        {
+            // Reports must be reachable even before sign-in or resource preparation.
+            let rect = [(w - 160.0).max(16.0), 16.0, 144.0, 36.0];
+            ui.rounded(rect[0], rect[1], rect[2], rect[3], 10.0, color::raised());
+            ui.text_centered(
+                Face::Semibold,
+                15.0,
+                rect[0] + rect[2] / 2.0,
+                rect[1] + 8.0,
+                color::text(),
+                &horizon_client::lang::get("starling.diagnostics.title"),
+            );
+            drawn[4] = Some((rect, Action::Diagnostics));
+        }
         ui.finish();
         self.setup.buttons.set(drawn);
         // Fishing under the card: the card itself takes no cast.
@@ -1267,6 +1279,8 @@ impl Loading {
                 #[cfg(not(target_os = "android"))]
                 self.open_menu_options(horizon_client::options_ui::Page::Diagnostics);
             }
+            #[cfg(target_os = "ios")]
+            Action::Retry if self.options.is_none() => crate::ios::restart_app(),
             Action::Retry => match (preparer::stage(), accounts::files()) {
                 (Stage::Failed(_) | Stage::Idle, Files::Ready) => {
                     preparer::start(self.vanilla_root.clone())
