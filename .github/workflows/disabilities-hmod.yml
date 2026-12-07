@@ -1,5 +1,9 @@
 name: Build Disabilities hmod
 on:
+  push:
+    branches: [codex/disabilities-parity]
+    paths:
+      - '.github/workflows/disabilities-hmod.yml'
   workflow_dispatch:
     inputs:
       gameplay:
@@ -14,11 +18,11 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: disabilities-hmod-${{ inputs.gameplay }}
+  group: disabilities-hmod-${{ github.event_name == 'push' || inputs.gameplay }}
   cancel-in-progress: true
 jobs:
   hmod:
-    if: inputs.package_run == ''
+    if: github.event_name == 'push' || inputs.package_run == ''
     runs-on: ubuntu-latest
     timeout-minutes: 65
     steps:
@@ -91,13 +95,13 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - uses: actions/upload-artifact@v4
-        if: inputs.gameplay
+        if: github.event_name == 'push' || inputs.gameplay
         with:
           name: disabilities-gameplay-std
           path: ${{ runner.temp }}/disabilities-std.wasm
           retention-days: 1
   gameplay:
-    if: always() && !cancelled() && inputs.gameplay && (needs.hmod.result == 'success' || inputs.package_run != '')
+    if: always() && !cancelled() && (github.event_name == 'push' || inputs.gameplay) && (needs.hmod.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.package_run != ''))
     needs: hmod
     runs-on: ubuntu-latest
     timeout-minutes: 100
@@ -141,7 +145,7 @@ jobs:
       - name: Prepare the pinned game data
         if: steps.game-data.outputs.cache-hit != 'true'
         run: python3 tools/ios_prepare.py --java-home "$JAVA_HOME" --minecraft "$RUNNER_TEMP/minecraft" --work "$RUNNER_TEMP/prepare"
-      - name: Exercise all-condition grants, individual removal, aliases and timed grants
+      - name: Exercise all 30 IDs, individual removal, aliases and timed grants
         run: |
           python3 tools/ci/with_xvfb.py python3 tools/ci/disabilities_gameplay.py \
             --bin-dir target/debug --resources "$RUNNER_TEMP/prepare/resources" \

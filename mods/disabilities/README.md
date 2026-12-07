@@ -29,3 +29,6 @@ Existing player saves retain their conditions. The first player to join a pre-0.
 The port includes the 30 original IDs. Camera motion can be enabled in the controller. Forgotten inventory slots render empty and reveal on interaction. The game renders scrambled HUD and menu text while preserving chat input and settings. Deafness mutes every game sound category except voice. Remote limb rendering depends on tracked player state. Full-frame grayscale depends on the renderer’s target format. On-device visual and multiplayer equivalence requires gameplay testing.
 
 The **Build Disabilities hmod** workflow tests the Rust crate, checks its WASM target, packages it and validates its checksum. Its downloadable artifact is a test build.
+
+## Validation update
+The integrated-world test now exercises the individual grant, duplicate grant, removal and duplicate removal commands for every one of the 30 IDs. The mod also clears pending random movement when input is blocked, clears leftover condition state on removal, and synchronizes task transitions without waiting for the next one-second update. Builds of the matching client and mod are requested on the parity branch. These checks are not a substitute for an on-device visual or complete behavior test; the artifact is a test build, not a certified exact port.

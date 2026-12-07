@@ -145,8 +145,8 @@ impl State {
         if !self.has(7){self.cancer_loss=0;}
         if !self.has(8){self.reset_task();self.task_cooldown=300;self.task_violated=0;}
         if !self.has(14){self.sprint=0;self.asthma_damage_ticks=0;}
-        if !self.has(13){self.hidden_slots=0;self.hidden_items.fill(None);}
-        if !self.has(6){self.episode=0;}
+        if !self.has(13){self.hidden_slots=0;self.shuffled_slots=0;self.hidden_items.fill(None);}
+        if !self.has(6){self.episode=0;self.episode_guard=0;}
         if !self.has(16){self.sleep_episode=0;}
         if !self.has(24){self.vertigo_ticks=0;}
     }
@@ -203,7 +203,7 @@ impl ClientFx {
         self.impulse=255;
         self.move_ticks=self.move_ticks.saturating_sub(1);
         self.sleep=self.sleep.saturating_sub(1);
-        if !active(15){self.move_ticks=0;}
+        if !active(15)||!playing||frozen{self.move_ticks=0;}
         if !active(16){self.sleep=0;}
         else if self.sleep==0&&playing&&!frozen&&self.roll(4000)==0{self.sleep=90;}
         let mut click=None;
@@ -726,6 +726,7 @@ fn tick_player(host:&mut dyn ServerHost,id:u128,clock:run::Clock,due:bool){
     clock.copy_to(&mut s);
     s.elapsed=s.elapsed.wrapping_add(1);
     let start_hidden=(s.hidden_slots,s.hidden_epoch);
+    let old_task=(s.task,s.task_progress,s.task_grace>0,s.task_punishing,s.task_violated>0);
     let old_episode=s.episode>0;
     let granted=if due{s.grant()}else{None};
     if let Some(n)=granted{if !s.has(29){say(host,id,format!("+ {}",s.title(n)));}}
@@ -833,7 +834,8 @@ fn tick_player(host:&mut dyn ServerHost,id:u128,clock:run::Clock,due:bool){
     let previous=if t%100==0{!s.mask}else{old};
     modifiers(host,id,&s,previous);
     if (s.mask^old)&(1<<1)!=0{grayscale(host,id,&s);}
-    let sync=t%20==0||granted.is_some()||start_hidden!=(s.hidden_slots,s.hidden_epoch)||old_episode!= (s.episode>0);
+    let task_changed=old_task!=(s.task,s.task_progress,s.task_grace>0,s.task_punishing,s.task_violated>0);
+    let sync=t%20==0||granted.is_some()||start_hidden!=(s.hidden_slots,s.hidden_epoch)||old_episode!=(s.episode>0)||task_changed;
     if sync{persist(host,id,&s);}
     let menu_open=sync&&s.window.is_some();
     if let Ok(mut states)=STATES.lock(){states.insert(id,s);}
@@ -1352,6 +1354,22 @@ mod tests {
         assert_eq!(s.task_tick(3),2);assert_eq!(s.task_grace,60);
         assert_eq!(s.task_tick(4),3);assert_eq!(s.task_violated,60);
         assert!((1200..3600).contains(&s.task_cooldown));
+    }
+    #[test]
+    fn disabled_conditions_do_not_keep_pending_actions_or_hidden_slots() {
+        let mut s=State::new("Tester".into(),2);
+        s.toggle(6);s.toggle(13);s.episode_guard=20;s.episode=40;
+        s.hidden_slots=1<<3;s.shuffled_slots=1<<3;s.hidden_items[3]=Some("minecraft:stone".into());
+        s.toggle(6);s.toggle(13);s.clear_inactive_state();
+        assert_eq!((s.episode,s.episode_guard,s.hidden_slots,s.shuffled_slots),(0,0,0,0));
+        assert!(s.hidden_items.iter().all(Option::is_none));
+        let mut fx=ClientFx::new();
+        fx.move_ticks=10;
+        assert_eq!(fx.step(1<<15,true,true),None);
+        assert_eq!(fx.move_ticks,0);
+        fx.move_ticks=10;
+        assert_eq!(fx.step(1<<15,false,false),None);
+        assert_eq!(fx.move_ticks,0);
     }
     #[test]
     fn discoveries_survive_unrelated_shuffles() {

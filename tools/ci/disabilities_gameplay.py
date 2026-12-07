@@ -38,6 +38,23 @@ def verify(driver):
     command('dis reset', 'Run reset.')
     command('dis list @a', 'none')
 
+    # Exercise each public ID independently, including duplicate grants and
+    # removals. The all-mask test alone cannot catch an incorrect ID binding.
+    ids = (
+        'blind', 'color_blind', 'deaf', 'diabetes', 'schizophrenia', 'mute',
+        'seizures', 'cancer', 'ocd', 'amputated_offhand', 'amputated_leg',
+        'dyslexia', 'short', 'dementia', 'asthma', 'cerebral_palsy',
+        'narcolepsy', 'parkinsons', 'pollen_allergy', 'insomnia', 'arthritis',
+        'brittle_bones', 'adhd', 'tourettes', 'vertigo', 'prosopagnosia',
+        'scoliosis', 'kleptomania', 'lactose_intolerance', 'anosognosia',
+    )
+    for condition in ids:
+        command(f'dis give @a {condition}', '1 active')
+        command(f'disability give @a {condition}', '1 active')
+        command(f'dis remove @a {condition}', '0 active')
+        command(f'disability remove @a {condition}', '0 active')
+    command('dis list @a', 'none')
+
     # Check the resolved world registries and real HP, not only command announcements.
     driver('command', command='gamemode survival @a')
     driver('command', command='gamerule minecraft:natural_health_regeneration false')

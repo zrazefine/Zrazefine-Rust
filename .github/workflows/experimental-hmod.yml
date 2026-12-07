@@ -1,7 +1,7 @@
 name: Experimental iOS hmod runtime
 on:
   push:
-    branches: [experimental/hmod-runtime]
+    branches: [experimental/hmod-runtime, codex/disabilities-parity]
   workflow_dispatch:
     inputs:
       full_checks:
