@@ -53,7 +53,7 @@
     updateOverlay(p);
   }
   const studio=(function studioCode(){
-  let panel=null, css=null, cameraOpen=false, advancedOpen=false;
+  let panel=null, css=null, cameraOpen=false, advancedOpen=false, tab='animations';
   const channels=['position','rotation','scale'];
   const roles=['first','third','use_first','use_third'];
   const labels=['Удержание · 1-е лицо','Удержание · 3-е лицо','Использование · 1-е лицо','Использование · 3-е лицо'];
@@ -395,23 +395,44 @@
   function renderPanel(){
     if(!panel)return;panel.replaceChildren();
     const head=el('div','zmp-head'), brand=el('div','');
-    brand.append(el('div','zmp-eyebrow','ZRAZEFINE / STUDIO 3.2.0'),el('div','zmp-title','Animation Studio'));
+    brand.append(el('div','zmp-eyebrow','ZRAZEFINE / STUDIO 4.0'),el('div','zmp-title','Animation Studio'));
     head.append(brand,button('Закрыть',()=>{panel.remove();panel=null;}));panel.append(head);
+    const tabs=el('div','zmp-tabs');
+    for(const [id,title] of [['animations','Анимации'],['loop','Цикл'],['export','Экспорт'],['settings','Настройки']]){
+      const b=button(title,()=>{tab=id;renderPanel();});b.classList.toggle('active',tab===id);tabs.append(b);
+    }panel.append(tabs);
     if(typeof Project==='undefined'||!Project||typeof Modes==='undefined'||!Modes.animate){
       panel.append(el('div','zmp-muted','Откройте модель и режим Animate, затем откройте Studio заново.'));
     }else{
-      const s=section(panel,'1. Анимации','Выберите вид в верхней панели Blockbench. Нажмите нужную кнопку, затем настройте позу.');
+      if(tab==='animations'){
+      const s=section(panel,'Создание','Выберите вид в верхней панели Blockbench. Нажмите нужную кнопку, затем настройте позу.');
       field(s,'Имя предмета','itemName','text');
       for(let i=0;i<roles.length;i++){const r=roles[i],a=byRole(r);s.append(button((a?'Открыть: ':'Создать: ')+labels[i],()=>selectRole(r)));}
-      const q=section(panel,'2. Проверка','Выбранный кадр и стык цикла.');
-      q.append(button('Повторить начало',repeatStart,true),button('Проверить текущий кадр',()=>{inProject();showResult(screenCheck(bone()));}),button('Замкнуть цикл',closeLoop),button('Проверить комплект',validate));
+      const q=section(panel,'Редактирование','Для повторения начала выберите нужное время на таймлайне.');
+      q.append(button('Повторить начало',repeatStart,true),button('Проверить текущий кадр',()=>{inProject();showResult(screenCheck(bone()));}));
+      }else if(tab==='loop'){
       const selected=ac().selected,m=selected?marks(selected):{};
-      const loop=section(panel,'Начало / цикл / конец','Выберите границы на таймлайне. Исходные кадры не меняются.');
+      const loop=section(panel,'Начало / цикл / конец',selected?selected.name:'Выберите анимацию использования.');
+      const len=selected?duration(selected):0;
+      const valid=typeof m.start==='number'&&typeof m.end==='number'&&m.start>0&&m.end>m.start&&m.end<len;
+      const bar=el('div','zmp-segments');
+      ['Начало','Цикл','Конец'].forEach((title,i)=>{
+        const seg=el('div','zmp-segment'+(i===1?' middle':''),title);
+        if(valid){const lengths=[m.start,m.end-m.start,len-m.end];seg.style.flexGrow=String(lengths[i]/len);seg.append(el('small','',lengths[i].toFixed(2)+' с'));}
+        bar.append(seg);
+      });
+      loop.append(bar,el('div','zmp-muted','Выберите время на таймлайне, затем нажмите кнопку границы. Исходные кадры не меняются.'));
       loop.append(button('Начало цикла: '+(m.start??'—'),()=>markBoundary('start')),button('Конец цикла: '+(m.end??'—'),()=>markBoundary('end')),button('Проверить и разделить',enableSplit,true));
       loop.append(el('div','zmp-muted',m.enabled?'Разделение включено при экспорте.':'Экспорт целиком.'));
       loop.append(button('Сбросить разделение',()=>{setMarks(current(),{});renderPanel();}));
-      const exp=section(panel,'3. Экспорт','Сохраните BBMODEL отдельно. JSON содержит анимации, а не модель.');
+      const other=section(panel,'Обычный цикл');
+      other.append(button('Повторить начало',repeatStart),button('Замкнуть весь цикл',closeLoop));
+      }else if(tab==='export'){
+      const exp=section(panel,'Экспорт','Сохраните BBMODEL отдельно. JSON содержит анимации, а не модель.');
       exp.append(button('Экспорт всех готовых анимаций',()=>exportFile(true),true),button('Экспорт выбранной анимации',()=>exportFile(false)));
+      exp.append(button('Проверить комплект',validate));
+      for(const r of roles){const a=byRole(r);if(a)exp.append(el('div','zmp-muted',a.name+(marks(a).enabled?' — 3 части':' — целиком')));}
+      }else if(tab==='settings'){
       panel.append(button(cameraOpen?'Камера — свернуть':'Камера — настройки',()=>{cameraOpen=!cameraOpen;renderPanel();}));
       if(cameraOpen){
         const c=section(panel,'Камера','Только предпросмотр. Сохраняет параметры устройства.');
@@ -435,6 +456,7 @@
         if(p)c.append(button('Удалить индивидуальную поправку',()=>{delete cfg.profiles[profileKey()];save();renderPanel();}));
         c.append(el('div','zmp-muted','Общая поправка — экспериментальный стартовый профиль. В редакторе поза не меняется. Проверьте результат в игре.'));
       }
+      }
     }
     const result=el('pre','zmp-result');result.hidden=true;panel.append(result);
   }
@@ -447,7 +469,7 @@
   function studioLoad(){
     css=el('style','');css.textContent=`
 .zmp-panel{position:fixed;z-index:90;top:64px;right:12px;width:min(380px,calc(100vw - 24px));max-height:calc(100vh - 86px);overflow:auto;box-sizing:border-box;padding:18px;background:#141414;color:#f5f5f5;border:1px solid #444;border-radius:12px;box-shadow:0 12px 40px #0007;font:13px -apple-system,BlinkMacSystemFont,Arial,sans-serif;overscroll-behavior:contain}
-.zmp-panel *{box-sizing:border-box}.zmp-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}.zmp-eyebrow{font-size:10px;letter-spacing:1.6px;color:#a6a6a6}.zmp-title{font-size:21px;font-weight:650;letter-spacing:-.7px;margin-top:3px}.zmp-tabs{display:flex;gap:4px;padding:4px;background:#242424;border-radius:8px;margin-bottom:14px}.zmp-tabs .zmp-button{flex:1;margin:0;text-align:center;border:0;background:transparent;color:#aaa}.zmp-tabs .active{color:#111;background:#eee}.zmp-section{border-top:1px solid #333;padding:12px 0 4px}.zmp-label{font-size:14px;font-weight:650;margin-bottom:5px}.zmp-muted{font-size:11px;color:#aaa;line-height:1.45;margin-bottom:12px}.zmp-field{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:36px;margin:3px 0}.zmp-field input:not([type=checkbox]),.zmp-field select{width:140px;padding:7px 8px;border:1px solid #444;border-radius:6px;color:#eee;background:#222;font:inherit}.zmp-field input[type=checkbox]{accent-color:#eee;width:18px;height:18px}.zmp-button{display:block;width:100%;margin:5px 0;padding:9px 10px;border:1px solid #444;border-radius:7px;background:#222;color:#eee;text-align:left;font:inherit;cursor:pointer;min-height:34px}.zmp-head .zmp-button{width:auto;color:#aaa;background:transparent;font-size:11px}.zmp-button:hover{background:#353535}.zmp-button.primary{background:#f2f2f2;color:#111;border-color:#f2f2f2;font-weight:600}.zmp-result{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;font:11px monospace;background:#202020;border:1px solid #444;padding:10px;border-radius:7px;margin-top:10px;color:#eee}`;
+.zmp-panel *{box-sizing:border-box}.zmp-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}.zmp-eyebrow{font-size:10px;letter-spacing:1.6px;color:#a6a6a6}.zmp-title{font-size:21px;font-weight:650;letter-spacing:-.7px;margin-top:3px}.zmp-tabs{display:flex;gap:4px;padding:4px;background:#242424;border-radius:8px;margin-bottom:14px}.zmp-tabs .zmp-button{flex:1;min-width:0;margin:0;padding:8px 3px;text-align:center;border:0;background:transparent;color:#aaa;font-size:11px}.zmp-tabs .active{color:#111;background:#eee}.zmp-section{border-top:1px solid #333;padding:12px 0 4px}.zmp-label{font-size:14px;font-weight:650;margin-bottom:5px}.zmp-muted{font-size:11px;color:#aaa;line-height:1.45;margin-bottom:12px}.zmp-field{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:36px;margin:3px 0}.zmp-field input:not([type=checkbox]),.zmp-field select{width:140px;padding:7px 8px;border:1px solid #444;border-radius:6px;color:#eee;background:#222;font:inherit}.zmp-field input[type=checkbox]{accent-color:#eee;width:18px;height:18px}.zmp-button{display:block;width:100%;margin:5px 0;padding:9px 10px;border:1px solid #444;border-radius:7px;background:#222;color:#eee;text-align:left;font:inherit;cursor:pointer;min-height:34px}.zmp-head .zmp-button{width:auto;color:#aaa;background:transparent;font-size:11px}.zmp-button:hover{background:#353535}.zmp-button.primary{background:#f2f2f2;color:#111;border-color:#f2f2f2;font-weight:600}.zmp-segments{display:flex;gap:4px;margin:12px 0}.zmp-segment{flex:1;min-width:0;text-align:center;background:#333;border-radius:6px;padding:12px 3px;font-size:11px}.zmp-segment.middle{background:#eee;color:#111}.zmp-segment small{display:block;margin-top:5px;opacity:.8}.zmp-result{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;font:11px monospace;background:#202020;border:1px solid #444;padding:10px;border-radius:7px;margin-top:10px;color:#eee}`;
     document.head.append(css);
   }
   function studioUnload(){if(panel)panel.remove();if(css)css.remove();panel=null;css=null;}
@@ -470,7 +492,7 @@
   }
   const plugin=typeof BBPlugin!=='undefined'?BBPlugin:Plugin;
   plugin.register(ID,{
-    title:'ZRAZEFINE Animation Studio',author:'ZRAZEFINE',description:'Simple Bedrock animation workflow, mobile preview, validation and per-item reference calibration.',icon:'smartphone',version:'3.2.0',min_version:'5.1.0',variant:'both',
+    title:'ZRAZEFINE Animation Studio',author:'ZRAZEFINE',description:'Tabbed animation tools, repeat opening pose, three-part loop export and mobile calibration.',icon:'smartphone',version:'4.0.0',min_version:'5.1.0',variant:'both',
     onload(){
       read();createOverlay();studio.studioLoad();
       action=new Action(ID+'_open',{name:'ZRAZEFINE Animation Studio',icon:'smartphone',click:openSettings});MenuBar.addAction(action,'tools');
