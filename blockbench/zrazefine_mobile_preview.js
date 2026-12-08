@@ -106,7 +106,7 @@
       const src=source&&sorted(source,ch).find(k=>Math.abs(k.time)<0.0001);
       const p=point(src)||defaultsFor(ch);
       createFrame(b,ch,0,p,false);
-      if(isUse)createFrame(b,ch,duration,p,false);
+      // The final pose is added only when requested.
     }
     a.setLength(duration);
     if(typeof g.select==='function')g.select();
@@ -140,6 +140,30 @@
     a.setLoop('loop',true);a.setLength(length);
     if(typeof Animator!=='undefined'&&Animator.preview)Animator.preview();
     message('Цикл замкнут для кости '+g.name+'.');
+  }
+  function repeatStart(){
+    inProject();const a=current(),t=Number(Timeline.time);
+    if(!Number.isFinite(t)||t<=0)throw Error('Выберите время после 0.0 на таймлайне.');
+    const jobs=[];
+    for(const b of Object.values(a.animators||{})){
+      if(typeof b.createKeyframe!=='function')continue;
+      for(const ch of channels){
+        const ks=sorted(b,ch),k=ks.find(k=>Math.abs(k.time)<0.0001);
+        if(!k)continue;
+        const end=ks.find(k=>Math.abs(k.time-t)<0.0001);
+        if(k.data_points?.length!==1||(end&&end.data_points?.length!==1))throw Error('Сложные кадры необходимо копировать вручную.');
+        jobs.push({b,ch,p:point(k),end});
+      }
+    }
+    if(!jobs.length)throw Error('Нет начальной позы.');
+    if(jobs.some(j=>j.end)&&!confirm('Заменить кадры в текущей точке?'))return;
+    for(const j of jobs){
+      if(j.end){Undo.initEdit({keyframes:[j.end]});for(const ax of ['x','y','z'])j.end.set(ax,j.p[ax],0);Undo.finishEdit('Repeat opening pose',{keyframes:[j.end]});}
+      else createFrame(j.b,j.ch,t,j.p,true);
+    }
+    if(t>Number(a.length))a.setLength(t);
+    if(typeof Animator!=='undefined'&&Animator.preview)Animator.preview();
+    showResult('Начало скопировано на '+t.toFixed(3)+' с. Зацикливание не включено.');
   }
   function selectRole(r){createOne(r);}
   function profileKey(){const p=typeof Project!=='undefined'&&Project;return 'p:'+String(p?(p.geometry_name||p.name||'model'):'model')+':'+itemName()+':'+cfg.boneName;}
@@ -297,7 +321,7 @@
   function renderPanel(){
     if(!panel)return;panel.replaceChildren();
     const head=el('div','zmp-head'), brand=el('div','');
-    brand.append(el('div','zmp-eyebrow','ZRAZEFINE / STUDIO 3.0.2'),el('div','zmp-title','Animation Studio'));
+    brand.append(el('div','zmp-eyebrow','ZRAZEFINE / STUDIO 3.1.0'),el('div','zmp-title','Animation Studio'));
     head.append(brand,button('Закрыть',()=>{panel.remove();panel=null;}));panel.append(head);
     if(typeof Project==='undefined'||!Project||typeof Modes==='undefined'||!Modes.animate){
       panel.append(el('div','zmp-muted','Откройте модель и режим Animate, затем откройте Studio заново.'));
@@ -306,7 +330,7 @@
       field(s,'Имя предмета','itemName','text');
       for(let i=0;i<roles.length;i++){const r=roles[i],a=byRole(r);s.append(button((a?'Открыть: ':'Создать: ')+labels[i],()=>selectRole(r)));}
       const q=section(panel,'2. Проверка','Выбранный кадр и стык цикла.');
-      q.append(button('Проверить текущий кадр',()=>{inProject();showResult(screenCheck(bone()));}),button('Замкнуть цикл',closeLoop),button('Проверить комплект',validate));
+      q.append(button('Повторить начало',repeatStart,true),button('Проверить текущий кадр',()=>{inProject();showResult(screenCheck(bone()));}),button('Замкнуть цикл',closeLoop),button('Проверить комплект',validate));
       const exp=section(panel,'3. Экспорт','Сохраните BBMODEL отдельно. JSON содержит анимации, а не модель.');
       exp.append(button('Экспорт всех готовых анимаций',()=>exportFile(true),true),button('Экспорт выбранной анимации',()=>exportFile(false)));
       panel.append(button(cameraOpen?'Камера — свернуть':'Камера — настройки',()=>{cameraOpen=!cameraOpen;renderPanel();}));
@@ -367,7 +391,7 @@
   }
   const plugin=typeof BBPlugin!=='undefined'?BBPlugin:Plugin;
   plugin.register(ID,{
-    title:'ZRAZEFINE Animation Studio',author:'ZRAZEFINE',description:'Simple Bedrock animation workflow, mobile preview, validation and per-item reference calibration.',icon:'smartphone',version:'3.0.2',min_version:'5.1.0',variant:'both',
+    title:'ZRAZEFINE Animation Studio',author:'ZRAZEFINE',description:'Simple Bedrock animation workflow, mobile preview, validation and per-item reference calibration.',icon:'smartphone',version:'3.1.0',min_version:'5.1.0',variant:'both',
     onload(){
       read();createOverlay();studio.studioLoad();
       action=new Action(ID+'_open',{name:'ZRAZEFINE Animation Studio',icon:'smartphone',click:openSettings});MenuBar.addAction(action,'tools');
