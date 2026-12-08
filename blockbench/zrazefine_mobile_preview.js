@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const ID = 'zrazefine_mobile_preview';
-  const defaults = { device: 'iphone', width: 2532, height: 1170, customFov: false, fov: 70, hideHands: true, safe: true, margin: 5 };
+  const defaults = { device: 'iphone', width: 2532, height: 1170, customFov: false, fov: 70, hideHands: true, safe: true, margin: 5, itemName: '', boneName: 'grip', calibrate: false, dx: 0, dy: 0, dz: 0, factor: 1 };
   const ratios = { native: 16/9, iphone: 19.5/9, android: 20/9, ipad: 4/3, tablet: 16/10 };
   let cfg = {...defaults}, action, timer, overlay, safeFrame, badge, active, originalRender, wrappedRender, proto, dialog;
   const near = (a,b) => typeof a === 'number' && typeof b === 'number' && Math.abs(a-b) < 0.00001;
@@ -27,7 +27,7 @@
   }
   function createOverlay() {
     overlay=document.createElement('div'); overlay.style.cssText='position:fixed;z-index:35;pointer-events:none;display:none;box-sizing:border-box;';
-    safeFrame=document.createElement('div'); safeFrame.style.cssText='position:absolute;box-sizing:border-box;border:1px dashed rgba(125,220,172,.92);pointer-events:none;'; overlay.appendChild(safeFrame);
+    safeFrame=document.createElement('div'); safeFrame.style.cssText='position:absolute;box-sizing:border-box;border:1px dashed rgba(235,235,235,.85);pointer-events:none;'; overlay.appendChild(safeFrame);
     badge=document.createElement('button'); badge.type='button'; badge.title='Настройки Mobile Preview'; badge.style.cssText='position:absolute;right:8px;top:8px;pointer-events:auto;background:#202124e8;color:#fff;border:1px solid #73777f;border-radius:5px;padding:5px 9px;font:12px sans-serif;cursor:pointer;white-space:nowrap;';
     badge.addEventListener('pointerdown', e=>e.stopPropagation()); badge.addEventListener('click', e=>{e.stopPropagation();openSettings();}); overlay.appendChild(badge);document.body.appendChild(overlay);
   }
@@ -37,7 +37,7 @@
     Object.assign(overlay.style,{display:'block',left:r.left+'px',top:r.top+'px',width:r.width+'px',height:r.height+'px'});
     safeFrame.style.display=cfg.safe?'block':'none'; safeFrame.style.inset=Math.max(0,Math.min(20,Number(cfg.margin)||0))+'%';
     const labels={native:'16:9',iphone:'iPhone 19.5:9',android:'Android 20:9',ipad:'iPad 4:3',tablet:'Tablet 16:10',custom:cfg.width+'×'+cfg.height};
-    badge.textContent=(labels[cfg.device]||'16:9')+'  ⚙';
+    badge.textContent=(labels[cfg.device]||'16:9')+'  / Studio';
   }
   function tick() {
     const p=preview();
@@ -52,48 +52,252 @@
     } else if(a.lastFov!==null) {if(near(p.camPers.fov,a.lastFov))p.setFOV(a.baseFov);a.lastFov=null;}
     updateOverlay(p);
   }
-  function openSettings() {
-    if (!first()) Blockbench.showQuickMessage('Сначала: Animate → Item 1st Person',3000);
-    if (dialog) {dialog.show();return;}
-    dialog=new Dialog(ID+'_settings',{
-      title:'ZRAZEFINE — Mobile Preview',width:440,
-      form:{
-        device:{label:'Экран',type:'select',value:cfg.device,options:{native:'16:9 — стандарт',iphone:'19.5:9 — iPhone',android:'20:9 — Android',ipad:'4:3 — iPad',tablet:'16:10 — планшет',custom:'Своё разрешение'}},
-        width:{label:'Ширина (px)',type:'number',value:cfg.width,min:100,max:10000,condition:r=>r.device==='custom'},
-        height:{label:'Высота (px)',type:'number',value:cfg.height,min:100,max:10000,condition:r=>r.device==='custom'},
-        customFov:{label:'Свой вертикальный FOV',type:'checkbox',value:cfg.customFov},
-        fov:{label:'FOV (градусы)',type:'number',min:30,max:110,value:cfg.fov,condition:r=>r.customFov},
-        hideHands:{label:'Скрыть руки игрока',type:'checkbox',value:cfg.hideHands},
-        safe:{label:'Показать безопасную рамку',type:'checkbox',value:cfg.safe},
-        margin:{label:'Отступ рамки (%)',type:'number',min:0,max:20,value:cfg.margin,condition:r=>r.safe}
-      },
-      onConfirm(r){cfg={...cfg,...r};save();this.hide();dialog=null;tick();Blockbench.showQuickMessage('Mobile Preview: настройки применены');},
-      onCancel(){this.hide();dialog=null;}
-    });dialog.show();
+  const studio=(function studioCode(){
+  let panel=null, css=null, tab='preview';
+  const channels=['position','rotation','scale'];
+  const roles=['first','third','use_first','use_third'];
+  const labels=['Удержание · 1-е лицо','Удержание · 3-е лицо','Использование · 1-е лицо','Использование · 3-е лицо'];
+  const message=s=>Blockbench.showQuickMessage(s,3500);
+  const ac=()=>typeof BBAnimation!=='undefined'?BBAnimation:Animation;
+  const animations=()=>Array.isArray(ac().all)?ac().all:[];
+  const slug=s=>String(s||'item').toLowerCase().replace(/[^a-z0-9_.-]+/g,'_').replace(/^_+|_+$/g,'')||'item';
+  const itemName=()=>slug(cfg.itemName||((typeof Project!=='undefined'&&Project)?Project.name:'item'));
+  const nameFor=(r)=>'animation.'+itemName()+'.'+r;
+  const byRole=r=>animations().find(a=>a.name===nameFor(r));
+  const allGroups=()=>typeof Group!=='undefined'&&Array.isArray(Group.all)?Group.all:[];
+  function bone(){
+    const gs=allGroups(), named=gs.filter(g=>g.name===cfg.boneName);
+    const selected=gs.filter(g=>g.selected);
+    if(selected.length===1&&selected[0].name===cfg.boneName)return selected[0];
+    if(named.length===1)return named[0];
+    if(named.length>1)throw Error('Несколько костей с этим именем. Выберите нужную в Outliner.');
+    if(selected.length===1)return selected[0];
+    throw Error('Выберите кость предмета в Outliner или укажите её имя.');
   }
-  function handMeshes() {
-    if (!Project || Project.multi_file_ruleset!=='bedrock_attachable' || typeof Group==='undefined')return [];
-    const meshes=[];
-    for (const g of Group.all) {
-      if (g.scope!==1 || !/^(right|left)arm$/i.test(g.name) || !g.mesh)continue;
-      for(const child of g.mesh.children) if(child.type==='cube') meshes.push(child);
+  function inProject(){
+    if(typeof Project==='undefined'||!Project||typeof Modes==='undefined'||!Modes.animate)throw Error('Откройте модель и режим Animate.');
+    if(typeof Format!=='undefined'&&Format&&!Format.animation_mode)throw Error('Формат проекта не поддерживает анимации.');
+  }
+  function getAnimator(a,g){return a.animators&&a.animators[g.uuid];}
+  function sorted(animator,ch){return (animator?.keyframes||[]).filter(k=>k.channel===ch).slice().sort((a,b)=>a.time-b.time);}
+  function point(k){const p=k?.data_points?.[0];return p?{x:p.x,y:p.y,z:p.z}:null;}
+  function defaultsFor(ch){const n=ch==='scale'?1:0;return{x:n,y:n,z:n};}
+  function createFrame(b,ch,t,p,undo){return b.createKeyframe({data_points:[{x:p.x,y:p.y,z:p.z}],interpolation:'linear'},t,ch,undo,false);}
+  function createTemplates(){
+    inProject();const g=bone(), added=[];
+    for(const role of roles){
+      if(byRole(role))continue;
+      const duration=role.startsWith('use_')?0.8:1;
+      const a=new (ac())({name:nameFor(role),length:duration,loop:role.startsWith('use_')?'once':'loop',scope:g.scope});
+      a.scope=g.scope;
+      const b=a.getBoneAnimator(g);
+      if(!b)throw Error('Кость вне области анимации. Проверьте Scope.');
+      const base=role.startsWith('use_')?byRole(role.slice(4)):null;
+      for(const ch of channels){
+        const src=base&&sorted(getAnimator(base,g),ch).find(k=>Math.abs(k.time)<0.0001);
+        const p=point(src)||defaultsFor(ch);
+        createFrame(b,ch,0,p,false);
+        if(role.startsWith('use_'))createFrame(b,ch,duration,p,false);
+      }
+      a.add(true);a.setLength(duration);added.push(a);
     }
-    return meshes;
+    if(added.length)added[0].select();
+    message('Создано анимаций: '+added.length+'. Существующие не изменены.');
+    renderPanel();
+  }
+  function current(){const a=ac().selected;if(!a)throw Error('Сначала выберите анимацию.');return a;}
+  function closeLoop(){
+    inProject();const a=current(),g=bone(),b=getAnimator(a,g);
+    if(!b)throw Error('В выбранной анимации нет кадров этой кости.');
+    const length=Math.max(Number(a.length)||0,Number(a.getMaxLength?.())||0);
+    if(length<=0)throw Error('Укажите длительность анимации.');
+    const edits=[];
+    for(const ch of channels){const frames=sorted(b,ch);if(!frames.length)continue;
+      const start=frames.find(k=>Math.abs(k.time)<0.0001);
+      if(!start)throw Error('Для '+ch+' отсутствует кадр на 0.0 с.');
+      if(start.data_points?.length!==1)throw Error('Сложный начальный кадр '+ch+' — закройте цикл вручную.');
+      edits.push({ch,p:point(start),end:frames.find(k=>Math.abs(k.time-length)<0.0001)});
+    }
+    if(!edits.length)throw Error('Нет ключевых кадров.');
+    if(edits.some(e=>e.end)&&!confirm('Заменить конечные кадры выбранной кости начальными?'))return;
+    if(edits.some(e=>e.end&&e.end.data_points?.length!==1))throw Error('Сложные конечные кадры — измените вручную.');
+    for(const e of edits){
+      if(e.end){
+        Undo.initEdit({keyframes:[e.end]});
+        for(const axis of ['x','y','z'])e.end.set(axis,e.p[axis],0);
+        Undo.finishEdit('Match loop endpoint',{keyframes:[e.end]});
+      }else createFrame(b,e.ch,length,e.p,true);
+    }
+    a.setLoop('loop',true);a.setLength(length);
+    if(typeof Animator!=='undefined'&&Animator.preview)Animator.preview();
+    message('Цикл замкнут для кости '+g.name+'.');
+  }
+  function selectRole(r){
+    inProject();const a=byRole(r);
+    if(!a)throw Error('Сначала создайте шаблоны или укажите правильное имя предмета.');
+    a.select();message('Выберите '+(r.endsWith('first')?'Item 1st Person':'Item 3rd Person')+' в верхней панели.');
+    renderPanel();
+  }
+  function numeric(v){return typeof v==='number'&&Number.isFinite(v);}
+  function mapVector(value,op){
+    if(Array.isArray(value)&&value.length===3&&value.every(numeric))return value.map((v,i)=>op(v,i));
+    if(numeric(value))return [0,1,2].map(i=>op(value,i));
+    if(value&&typeof value==='object'&&!Array.isArray(value)){
+      const out={...value};
+      for(const k of Object.keys(out)){
+        if(k==='lerp_mode')continue;
+        out[k]=mapVector(out[k],op);
+      }return out;
+    }
+    throw Error('Калибровка не применяется к выражениям MoLang. Отключите её для экспорта.');
+  }
+  function compile(a,g,calibrate){
+    const j=a.compileBedrockAnimation();
+    if(!j||typeof j!=='object')throw Error('Не удалось скомпилировать '+a.name);
+    const data=JSON.parse(JSON.stringify(j));
+    if(calibrate&&/\.(first|use_first)$/.test(a.name)){
+      const b=data.bones?.[g.name];
+      if(!b)throw Error('В '+a.name+' отсутствует кость '+g.name);
+      const delta=[cfg.dx,cfg.dy,cfg.dz].map(v=>Number(v)||0), factor=Number(cfg.factor);
+      if(!Number.isFinite(factor)||factor<=0)throw Error('Некорректный масштаб.');
+      if(delta.some(v=>v!==0))b.position=b.position===undefined?delta:mapVector(b.position,(v,i)=>v+delta[i]);
+      if(factor!==1)b.scale=b.scale===undefined?[factor,factor,factor]:mapVector(b.scale,v=>v*factor);
+    }
+    return data;
+  }
+  function screenCheck(g){
+    if(!first())return 'Проверка рамки: переключитесь в Item 1st Person.';
+    const p=preview(),cam=p?.camPers;if(!cam||typeof THREE==='undefined'||typeof Cube==='undefined')return 'Проверка рамки недоступна.';
+    let count=0,inside=0,safe=0;
+    const edge=1-2*Math.max(0,Math.min(20,Number(cfg.margin)||0))/100;
+    cam.updateMatrixWorld(true);
+    for(const cube of Cube.all){
+      let node=cube.parent;let match=false;
+      while(node&&typeof node==='object'){if(node===g){match=true;break;}node=node.parent;}
+      const mesh=cube.mesh;if(!match||!mesh||!mesh.visible||!mesh.geometry)continue;
+      mesh.updateWorldMatrix(true,false);mesh.geometry.computeBoundingBox();const box=mesh.geometry.boundingBox;if(!box)continue;
+      for(const x of [box.min.x,box.max.x])for(const y of [box.min.y,box.max.y])for(const z of [box.min.z,box.max.z]){
+        const v=new THREE.Vector3(x,y,z).applyMatrix4(mesh.matrixWorld).project(cam);count++;
+        if(Math.abs(v.x)<=1&&Math.abs(v.y)<=1&&v.z>=-1&&v.z<=1)inside++;
+        if(Math.abs(v.x)<=edge&&Math.abs(v.y)<=edge&&v.z>=-1&&v.z<=1)safe++;
+      }
+    }
+    if(!count)return 'Проверка рамки: не найдена видимая геометрия в выбранной кости.';
+    return 'Текущий кадр: '+inside+'/'+count+' углов кубов внутри экрана; '+safe+'/'+count+' внутри безопасной зоны. Это приблизительная проверка.';
+  }
+  function validate(){
+    inProject();const g=bone(), out=[];
+    out.push('Кость: '+g.name+' · Scope '+g.scope);
+    for(const r of roles){
+      const a=byRole(r);
+      if(!a){out.push('Нет: '+nameFor(r));continue;}
+      const b=getAnimator(a,g);
+      if(!b||!b.keyframes.length){out.push('Нет кадров: '+a.name);continue;}
+      const notes=[];
+      for(const ch of channels){const ks=sorted(b,ch);
+        if(!ks.length)notes.push('нет '+ch);
+        else if(Math.abs(ks[0].time)>0.0001)notes.push(ch+': нет кадра 0');
+        if(ch==='scale'&&ks.some(k=>k.data_points.some(p=>['x','y','z'].some(ax=>String(p[ax]).trim()!==''&&Number.isFinite(Number(p[ax]))&&Number(p[ax])<=0))))notes.push('масштаб <= 0');
+        if(a.loop==='loop'&&ks.length>1){const end=ks.find(k=>Math.abs(k.time-a.length)<0.0001);
+          if(!end||JSON.stringify(point(ks[0]))!==JSON.stringify(point(end)))notes.push(ch+': проверьте стык цикла');}
+      }
+      out.push((notes.length?'Проверить: ':'Готово: ')+a.name+(notes.length?' — '+notes.join(', '):''));
+    }
+    out.push(screenCheck(g));
+    showResult(out.join('\n'));
+  }
+  function exportFile(all){
+    inProject();const g=bone();
+    const list=all?roles.map(byRole).filter(Boolean):[current()];
+    if(!list.length)throw Error('Нет анимаций для экспорта.');
+    if(all&&list.length!==4)throw Error('Создайте все четыре анимации перед экспортом комплекта.');
+    const data={format_version:'1.8.0',animations:{}};
+    for(const a of list)data.animations[a.name]=compile(a,g,cfg.calibrate);
+    Blockbench.export({type:'Bedrock Animation',extensions:['json'],name:itemName()+'.animation',savetype:'text',content:JSON.stringify(data,null,2)});
+    message('JSON подготовлен. Проект не изменён.');
+  }
+  function showResult(t){const el=panel?.querySelector('.zmp-result');if(el){el.textContent=t;el.hidden=false;}else message(t);}
+  function run(fn){try{fn();}catch(e){showResult(e.message||String(e));message(e.message||String(e));}}
+  function el(tag,cls,t){const n=document.createElement(tag);if(cls)n.className=cls;if(t!==undefined)n.textContent=t;return n;}
+  function button(t,fn,primary=false){const n=el('button',primary?'zmp-button primary':'zmp-button',t);n.type='button';n.onclick=()=>run(fn);return n;}
+  function section(parent,title,sub){const s=el('div','zmp-section');s.append(el('div','zmp-label',title));if(sub)s.append(el('div','zmp-muted',sub));parent.append(s);return s;}
+  function field(parent,label,key,type,opts){
+    const row=el('label','zmp-field');row.append(el('span','',label));
+    const input=el(type==='select'?'select':'input','');
+    if(type==='select'){for(const [v,t] of Object.entries(opts)){const o=el('option','',t);o.value=v;input.append(o);}input.value=cfg[key];}
+    else {input.type=type;if(type==='checkbox')input.checked=!!cfg[key];else input.value=cfg[key]??'';if(type==='number'&&opts){input.min=opts[0];input.max=opts[1];input.step=opts[2]||'any';}}
+    input.onchange=()=>{cfg[key]=type==='checkbox'?input.checked:type==='number'?Number(input.value):input.value;save();tick();if(key==='device'||key==='customFov'||key==='calibrate')renderPanel();};
+    row.append(input);parent.append(row);
+  }
+  function renderPanel(){
+    if(!panel)return;panel.replaceChildren();
+    const head=el('div','zmp-head');const brand=el('div','');brand.append(el('div','zmp-eyebrow','ZRAZEFINE / STUDIO'),el('div','zmp-title','Animation Studio'));head.append(brand,button('Закрыть',()=>{panel.remove();panel=null;}));panel.append(head);
+    const tabs=el('div','zmp-tabs');for(const [id,title] of [['preview','Камера'],['animations','Анимации'],['export','Экспорт']]){const b=button(title,()=>{tab=id;renderPanel();});b.classList.toggle('active',tab===id);tabs.append(b);}panel.append(tabs);
+    if(tab==='preview'){
+      const s=section(panel,'Предпросмотр','Изменяет только камеру редактора.');
+      field(s,'Экран','device','select',{native:'16:9',iphone:'iPhone 19.5:9',android:'Android 20:9',ipad:'iPad 4:3',tablet:'16:10',custom:'Своё разрешение'});
+      if(cfg.device==='custom'){field(s,'Ширина','width','number',[100,10000,1]);field(s,'Высота','height','number',[100,10000,1]);}
+      field(s,'Свой вертикальный FOV','customFov','checkbox');if(cfg.customFov)field(s,'FOV','fov','number',[30,110,1]);
+      field(s,'Скрыть руки','hideHands','checkbox');field(s,'Безопасная рамка','safe','checkbox');if(cfg.safe)field(s,'Отступ, %','margin','number',[0,20,1]);
+      s.append(button('Проверить текущий кадр',()=>{inProject();showResult(screenCheck(bone()));}));
+    }else if(tab==='animations'){
+      const s=section(panel,'Шаблоны','Существующие анимации не перезаписываются.');field(s,'Имя предмета','itemName','text');field(s,'Кость','boneName','text');
+      s.append(button('Создать четыре анимации',createTemplates,true));
+      for(let i=0;i<roles.length;i++)s.append(button((byRole(roles[i])?'Готово · ':'Нет · ')+labels[i],()=>selectRole(roles[i])));
+      const q=section(panel,'Инструменты','Для выбранной анимации и указанной кости.');q.append(button('Замкнуть цикл',closeLoop),button('Проверить анимации',validate));
+    }else{
+      const s=section(panel,'Калибровка экспорта','Ручная поправка в координатах Bedrock. Подберите её по тесту в игре. Проект и камера не изменяются.');
+      field(s,'Применять к first / use_first','calibrate','checkbox');
+      if(cfg.calibrate){field(s,'Смещение X','dx','number',[-100,100,.1]);field(s,'Смещение Y','dy','number',[-100,100,.1]);field(s,'Смещение Z','dz','number',[-100,100,.1]);field(s,'Множитель размера','factor','number',[.01,10,.05]);}
+      const q=section(panel,'Файл анимаций','Обычный Bedrock JSON. Подключение к attachable выполняется в ресурс-паке.');
+      q.append(button('Проверить комплект',validate),button('Экспорт выбранной анимации',()=>exportFile(false)),button('Экспорт четырёх анимаций',()=>exportFile(true),true));
+    }
+    const result=el('pre','zmp-result');result.hidden=true;panel.append(result);
+  }
+  function openStudio(){
+    if(panel){panel.remove();panel=null;return;}
+    panel=el('div','zmp-panel');panel.setAttribute('role','dialog');panel.setAttribute('aria-label','Animation Studio');
+    panel.addEventListener('keydown',e=>e.stopPropagation());panel.addEventListener('pointerdown',e=>e.stopPropagation());panel.addEventListener('wheel',e=>e.stopPropagation(),{passive:true});
+    document.body.append(panel);renderPanel();
+  }
+  function studioLoad(){
+    css=el('style','');css.textContent=`
+.zmp-panel{position:fixed;z-index:90;top:64px;right:12px;width:min(380px,calc(100vw - 24px));max-height:calc(100vh - 86px);overflow:auto;box-sizing:border-box;padding:18px;background:#141414;color:#f5f5f5;border:1px solid #444;border-radius:12px;box-shadow:0 12px 40px #0007;font:13px -apple-system,BlinkMacSystemFont,Arial,sans-serif;overscroll-behavior:contain}
+.zmp-panel *{box-sizing:border-box}.zmp-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}.zmp-eyebrow{font-size:10px;letter-spacing:1.6px;color:#a6a6a6}.zmp-title{font-size:21px;font-weight:650;letter-spacing:-.7px;margin-top:3px}.zmp-tabs{display:flex;gap:4px;padding:4px;background:#242424;border-radius:8px;margin-bottom:14px}.zmp-tabs .zmp-button{flex:1;margin:0;text-align:center;border:0;background:transparent;color:#aaa}.zmp-tabs .active{color:#111;background:#eee}.zmp-section{border-top:1px solid #333;padding:12px 0 4px}.zmp-label{font-size:14px;font-weight:650;margin-bottom:5px}.zmp-muted{font-size:11px;color:#aaa;line-height:1.45;margin-bottom:12px}.zmp-field{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:36px;margin:3px 0}.zmp-field input:not([type=checkbox]),.zmp-field select{width:140px;padding:7px 8px;border:1px solid #444;border-radius:6px;color:#eee;background:#222;font:inherit}.zmp-field input[type=checkbox]{accent-color:#eee;width:18px;height:18px}.zmp-button{display:block;width:100%;margin:5px 0;padding:9px 10px;border:1px solid #444;border-radius:7px;background:#222;color:#eee;text-align:left;font:inherit;cursor:pointer;min-height:34px}.zmp-head .zmp-button{width:auto;color:#aaa;background:transparent;font-size:11px}.zmp-button:hover{background:#353535}.zmp-button.primary{background:#f2f2f2;color:#111;border-color:#f2f2f2;font-weight:600}.zmp-result{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;font:11px monospace;background:#202020;border:1px solid #444;padding:10px;border-radius:7px;margin-top:10px;color:#eee}`;
+    document.head.append(css);
+  }
+  function studioUnload(){if(panel)panel.remove();if(css)css.remove();panel=null;css=null;}
+  return {openStudio,studioLoad,studioUnload};
+})();
+  function openSettings(){studio.openStudio();}
+  function handMeshes(){
+    if(!Project||Project.multi_file_ruleset!=='bedrock_attachable'||typeof Cube==='undefined')return [];
+    const result=[];
+    for(const cube of Cube.all){
+      let node=cube.parent, arm=null, item=false;
+      while(node&&typeof node==='object'){
+        if(/^(right|left)item$|^grip$/i.test(node.name||''))item=true;
+        if(/^(right|left)arm$/i.test(node.name||''))arm=node;
+        node=node.parent;
+      }
+      if(arm&&!item&&cube.mesh)result.push(cube.mesh);
+    }
+    return result;
   }
   const plugin=typeof BBPlugin!=='undefined'?BBPlugin:Plugin;
   plugin.register(ID,{
-    title:'ZRAZEFINE Mobile Preview',author:'ZRAZEFINE',description:'Mobile aspect ratios, FOV, safe frame and reference hand visibility for Bedrock first-person animation.',icon:'smartphone',version:'1.0.0',min_version:'5.1.0',variant:'both',
+    title:'ZRAZEFINE Animation Studio',author:'ZRAZEFINE',description:'Bedrock item animation templates, mobile preview, loop tools, validation and calibrated JSON export.',icon:'smartphone',version:'2.0.0',min_version:'5.1.0',variant:'both',
     onload(){
-      read();createOverlay();
-      action=new Action(ID+'_open',{name:'ZRAZEFINE Mobile Preview',icon:'smartphone',click:openSettings});MenuBar.addAction(action,'tools');
+      read();createOverlay();studio.studioLoad();
+      action=new Action(ID+'_open',{name:'ZRAZEFINE Animation Studio',icon:'smartphone',click:openSettings});MenuBar.addAction(action,'tools');
       proto=Preview.prototype;originalRender=proto.render;
       wrappedRender=function(...args){
         if(!cfg.hideHands||!first()||this!==preview()) return originalRender.apply(this,args);
         const hidden=handMeshes().filter(m=>m.visible);
         try{for(const m of hidden)m.visible=false;return originalRender.apply(this,args);}finally{for(const m of hidden)m.visible=true;}
       };proto.render=wrappedRender;
-      timer=setInterval(tick,180);tick();Blockbench.showQuickMessage('Mobile Preview — Tools → ZRAZEFINE Mobile Preview',3500);
+      timer=setInterval(tick,180);tick();Blockbench.showQuickMessage('Animation Studio — Tools → ZRAZEFINE Animation Studio',3500);
     },
-    onunload(){clearInterval(timer);restore(false);if(proto&&proto.render===wrappedRender)proto.render=originalRender;if(overlay)overlay.remove();if(dialog)dialog.hide();if(action)action.delete();}
+    onunload(){studio.studioUnload();clearInterval(timer);restore(false);if(proto&&proto.render===wrappedRender)proto.render=originalRender;if(overlay)overlay.remove();if(dialog)dialog.hide();if(action)action.delete();}
   });
 })();
