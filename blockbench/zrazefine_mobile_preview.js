@@ -2,11 +2,11 @@
 (function () {
   'use strict';
   const ID = 'zrazefine_mobile_preview';
-  const defaults = { device: 'iphone', width: 2532, height: 1170, customFov: false, fov: 70, hideHands: true, safe: true, margin: 5, itemName: '', boneName: 'grip', calibrate: false, dx: 0, dy: 0, dz: 0, factor: 1 };
+  const defaults = { device: 'iphone', width: 2532, height: 1170, customFov: false, fov: 70, hideHands: true, safe: true, margin: 5, itemName: '', boneName: 'grip', calibrate: false, dx: 0, dy: 0, dz: 0, factor: 1, profiles: {}, simpleVersion: 3 };
   const ratios = { native: 16/9, iphone: 19.5/9, android: 20/9, ipad: 4/3, tablet: 16/10 };
   let cfg = {...defaults}, action, timer, overlay, safeFrame, badge, active, originalRender, wrappedRender, proto, dialog;
   const near = (a,b) => typeof a === 'number' && typeof b === 'number' && Math.abs(a-b) < 0.00001;
-  function read() { try { const saved = JSON.parse(localStorage.getItem(ID) || '{}'); if (saved && typeof saved === 'object') cfg = {...defaults,...saved}; } catch (_) {} }
+  function read() { try { const saved = JSON.parse(localStorage.getItem(ID) || '{}'); if (saved && typeof saved === 'object') { cfg = {...defaults,...saved}; if(saved.simpleVersion!==3){cfg.calibrate=false;cfg.profiles={};cfg.simpleVersion=3;} } } catch (_) {} }
   function save() { try { localStorage.setItem(ID, JSON.stringify(cfg)); } catch (_) {} }
   function first() { return typeof Project !== 'undefined' && Project && Project.bedrock_animation_mode === 'attachable_first' && typeof Modes !== 'undefined' && Modes.animate; }
   function preview() { if (typeof main_preview !== 'undefined' && main_preview && main_preview.canvas && main_preview.canvas.isConnected) return main_preview; return typeof Preview !== 'undefined' ? Preview.selected : null; }
@@ -53,7 +53,7 @@
     updateOverlay(p);
   }
   const studio=(function studioCode(){
-  let panel=null, css=null, tab='preview';
+  let panel=null, css=null, cameraOpen=false, advancedOpen=false;
   const channels=['position','rotation','scale'];
   const roles=['first','third','use_first','use_third'];
   const labels=['Удержание · 1-е лицо','Удержание · 3-е лицо','Использование · 1-е лицо','Использование · 3-е лицо'];
@@ -61,18 +61,17 @@
   const ac=()=>typeof BBAnimation!=='undefined'?BBAnimation:Animation;
   const animations=()=>Array.isArray(ac().all)?ac().all:[];
   const slug=s=>String(s||'item').toLowerCase().replace(/[^a-z0-9_.-]+/g,'_').replace(/^_+|_+$/g,'')||'item';
-  const itemName=()=>slug(cfg.itemName||((typeof Project!=='undefined'&&Project)?Project.name:'item'));
+  const itemName=()=>slug(cfg.itemName||((typeof Project!=='undefined'&&Project)?(Project.geometry_name||Project.name||'item'):'item'));
   const nameFor=(r)=>'animation.'+itemName()+'.'+r;
   const byRole=r=>animations().find(a=>a.name===nameFor(r));
   const allGroups=()=>typeof Group!=='undefined'&&Array.isArray(Group.all)?Group.all:[];
   function bone(){
     const gs=allGroups(), named=gs.filter(g=>g.name===cfg.boneName);
-    const selected=gs.filter(g=>g.selected);
-    if(selected.length===1&&selected[0].name===cfg.boneName)return selected[0];
-    if(named.length===1)return named[0];
-    if(named.length>1)throw Error('Несколько костей с этим именем. Выберите нужную в Outliner.');
+    const selected=gs.filter(g=>g.selected&&g.name===cfg.boneName);
     if(selected.length===1)return selected[0];
-    throw Error('Выберите кость предмета в Outliner или укажите её имя.');
+    if(named.length===1)return named[0];
+    if(named.length>1)throw Error('Выберите нужную кость '+cfg.boneName+' в Outliner.');
+    throw Error('Кость '+cfg.boneName+' не найдена. Укажите её имя в настройках.');
   }
   function inProject(){
     if(typeof Project==='undefined'||!Project||typeof Modes==='undefined'||!Modes.animate)throw Error('Откройте модель и режим Animate.');
@@ -82,28 +81,33 @@
   function sorted(animator,ch){return (animator?.keyframes||[]).filter(k=>k.channel===ch).slice().sort((a,b)=>a.time-b.time);}
   function point(k){const p=k?.data_points?.[0];return p?{x:p.x,y:p.y,z:p.z}:null;}
   function defaultsFor(ch){const n=ch==='scale'?1:0;return{x:n,y:n,z:n};}
-  function createFrame(b,ch,t,p,undo){return b.createKeyframe({data_points:[{x:p.x,y:p.y,z:p.z}],interpolation:'linear'},t,ch,undo,false);}
-  function createTemplates(){
-    inProject();const g=bone(), added=[];
-    for(const role of roles){
-      if(byRole(role))continue;
-      const duration=role.startsWith('use_')?0.8:1;
-      const a=new (ac())({name:nameFor(role),length:duration,loop:role.startsWith('use_')?'once':'loop',scope:g.scope});
-      a.scope=g.scope;
-      const b=a.getBoneAnimator(g);
-      if(!b)throw Error('Кость вне области анимации. Проверьте Scope.');
-      const base=role.startsWith('use_')?byRole(role.slice(4)):null;
-      for(const ch of channels){
-        const src=base&&sorted(getAnimator(base,g),ch).find(k=>Math.abs(k.time)<0.0001);
-        const p=point(src)||defaultsFor(ch);
-        createFrame(b,ch,0,p,false);
-        if(role.startsWith('use_'))createFrame(b,ch,duration,p,false);
-      }
-      a.add(true);a.setLength(duration);added.push(a);
+  function createFrame(b,ch,t,p,undo){const k=b.createKeyframe({data_points:[{x:p.x,y:p.y,z:p.z}],interpolation:'linear'},t,ch,undo,false);if(!k||typeof k.set!=='function')throw Error('Не удалось создать кадр '+ch);for(const ax of ['x','y','z'])k.set(ax,p[ax],0);return k;}
+  function createOne(role){
+    inProject();const g=bone(), existing=byRole(role);
+    const wantFirst=role.endsWith('first');
+    if(wantFirst!==!!first())throw Error('В верхней панели выберите '+(wantFirst?'Item 1st Person':'Item 3rd Person')+'.');
+    if(existing){existing.select(); if(typeof g.select==='function')g.select(); renderPanel();return;}
+    const isUse=role.startsWith('use_');
+    const base=isUse?byRole(role.slice(4)):null;
+    if(isUse&&!base)throw Error('Сначала создайте и настройте удержание в этом виде.');
+    const source=base?getAnimator(base,g):null;
+    if(isUse&&(!source||!source.keyframes.length))throw Error('Сначала настройте начальную позу удержания.');
+    const duration=isUse?1:1;
+    const a=new (ac())({name:nameFor(role),length:duration,loop:isUse?'once':'loop',scope:g.scope});
+    a.scope=g.scope;
+    const b=a.getBoneAnimator(g);
+    if(!b)throw Error('Кость вне области анимации. Проверьте Scope.');
+    for(const ch of channels){
+      const src=source&&sorted(source,ch).find(k=>Math.abs(k.time)<0.0001);
+      const p=point(src)||defaultsFor(ch);
+      createFrame(b,ch,0,p,false);
+      if(isUse)createFrame(b,ch,duration,p,false);
     }
-    if(added.length)added[0].select();
-    message('Создано анимаций: '+added.length+'. Существующие не изменены.');
-    renderPanel();
+    a.setLength(duration);a.add(true);a.select();
+    if(typeof g.select==='function')g.select();
+    if(typeof Timeline!=='undefined'&&typeof Timeline.setTime==='function')Timeline.setTime(0);
+    if(typeof Animator!=='undefined'&&Animator.preview)Animator.preview();
+    message('Анимация создана. Настройте позу в редакторе.');renderPanel();
   }
   function current(){const a=ac().selected;if(!a)throw Error('Сначала выберите анимацию.');return a;}
   function closeLoop(){
@@ -132,11 +136,50 @@
     if(typeof Animator!=='undefined'&&Animator.preview)Animator.preview();
     message('Цикл замкнут для кости '+g.name+'.');
   }
-  function selectRole(r){
-    inProject();const a=byRole(r);
-    if(!a)throw Error('Сначала создайте шаблоны или укажите правильное имя предмета.');
-    a.select();message('Выберите '+(r.endsWith('first')?'Item 1st Person':'Item 3rd Person')+' в верхней панели.');
-    renderPanel();
+  function selectRole(r){createOne(r);}
+  function profileKey(){const p=typeof Project!=='undefined'&&Project;return 'p:'+String(p?(p.geometry_name||p.name||'model'):'model')+':'+itemName()+':'+cfg.boneName;}
+  function profile(){return (cfg.profiles||{})[profileKey()]||null;}
+  function setProfile(p){cfg.profiles={...(cfg.profiles||{}),[profileKey()]:p};save();}
+  function rawCompile(a){if(typeof a.compileBedrockAnimation!=='function')throw Error('Экспорт недоступен в этой версии Blockbench.');const j=a.compileBedrockAnimation();if(!j||typeof j!=='object')throw Error('Не удалось экспортировать '+a.name);return JSON.parse(JSON.stringify(j));}
+  function vectorAtZero(track,n){
+    if(track===undefined)return [n,n,n];
+    if(Array.isArray(track)&&track.length===3&&track.every(numeric))return track.slice();
+    if(numeric(track))return [track,track,track];
+    if(track&&typeof track==='object'&&!Array.isArray(track)){
+      if('post' in track)return vectorAtZero(track.post,n);
+      if('pre' in track)return vectorAtZero(track.pre,n);
+      const keys=Object.keys(track).filter(k=>Number.isFinite(Number(k))).sort((a,b)=>Number(a)-Number(b));
+      const key=keys.find(k=>Math.abs(Number(k))<0.00001);
+      if(key!==undefined)return vectorAtZero(track[key],n);
+      if(keys.length)throw Error('В эталоне нужен кадр на 0.0 с.');
+    }
+    throw Error('Эталон должен содержать числовые координаты, без MoLang.');
+  }
+  function referenceCalibration(){
+    inProject();const g=bone(), a=byRole('first');
+    if(!a)throw Error('Сначала создайте и настройте анимацию удержания от первого лица.');
+    const source=rawCompile(a).bones?.[g.name];
+    if(!source)throw Error('В first нет анимации кости '+g.name);
+    const key=profileKey();
+    Blockbench.import({extensions:['json'],type:'Bedrock animation JSON',readtype:'text',multiple:false},files=>run(()=>{
+      if(!files||!files.length)return;
+      if(profileKey()!==key)throw Error('Проект изменился. Повторите импорт.');
+      const json=JSON.parse(files[0].content), entries=Object.entries(json.animations||{});
+      const candidates=entries.filter(([n,v])=>v?.bones?.[g.name]&&/\.(first|first_person)$/.test(n));
+      let ref=entries.find(([n,v])=>n===a.name&&v?.bones?.[g.name]);
+      if(!ref&&candidates.length===1)ref=candidates[0];
+      if(!ref){const eligible=entries.filter(([n,v])=>v?.bones?.[g.name]);if(eligible.length===1)ref=eligible[0];}
+      if(!ref)throw Error('Неоднозначный эталон. Экспортируйте отдельно проверенную анимацию удержания first.');
+      const target=ref[1].bones[g.name], oldP=vectorAtZero(source.position,0), newP=vectorAtZero(target.position,0);
+      const oldS=vectorAtZero(source.scale,1),newS=vectorAtZero(target.scale,1);
+      if(oldS.some(v=>v<=0)||newS.some(v=>v<=0))throw Error('Масштаб эталона должен быть положительным.');
+      const delta=newP.map((v,i)=>v-oldP[i]), scales=newS.map((v,i)=>v/oldS[i]);
+      const oldR=vectorAtZero(source.rotation,0),newR=vectorAtZero(target.rotation,0);
+      const differs=oldR.some((v,i)=>Math.abs(v-newR[i])>0.1);
+      setProfile({delta,scales,reference:ref[0],enabled:true});
+      renderPanel();
+      showResult('Калибровка сохранена для этого предмета. Смещение: '+delta.map(v=>v.toFixed(2)).join(', ')+'. Масштаб: '+scales.map(v=>v.toFixed(2)).join(', ')+(differs?'\nПовороты отличаются: поправка поворота не вычислялась. Проверьте ориентацию отдельно.':'')+'\nПроверьте экспорт в игре.');
+    }));
   }
   function numeric(v){return typeof v==='number'&&Number.isFinite(v);}
   function mapVector(value,op){
@@ -152,16 +195,14 @@
     throw Error('Калибровка не применяется к выражениям MoLang. Отключите её для экспорта.');
   }
   function compile(a,g,calibrate){
-    const j=a.compileBedrockAnimation();
-    if(!j||typeof j!=='object')throw Error('Не удалось скомпилировать '+a.name);
-    const data=JSON.parse(JSON.stringify(j));
-    if(calibrate&&/\.(first|use_first)$/.test(a.name)){
+    const data=rawCompile(a), p=profile();
+    if(calibrate&&p?.enabled&&/\.(first|use_first)$/.test(a.name)){
       const b=data.bones?.[g.name];
       if(!b)throw Error('В '+a.name+' отсутствует кость '+g.name);
-      const delta=[cfg.dx,cfg.dy,cfg.dz].map(v=>Number(v)||0), factor=Number(cfg.factor);
-      if(!Number.isFinite(factor)||factor<=0)throw Error('Некорректный масштаб.');
+      const delta=p.delta, scales=p.scales;
+      if(delta.some(v=>!numeric(v))||scales.some(v=>!numeric(v)||v<=0))throw Error('Некорректная калибровка.');
       if(delta.some(v=>v!==0))b.position=b.position===undefined?delta:mapVector(b.position,(v,i)=>v+delta[i]);
-      if(factor!==1)b.scale=b.scale===undefined?[factor,factor,factor]:mapVector(b.scale,v=>v*factor);
+      if(scales.some(v=>v!==1))b.scale=b.scale===undefined?scales:mapVector(b.scale,(v,i)=>v*scales[i]);
     }
     return data;
   }
@@ -210,9 +251,9 @@
     inProject();const g=bone();
     const list=all?roles.map(byRole).filter(Boolean):[current()];
     if(!list.length)throw Error('Нет анимаций для экспорта.');
-    if(all&&list.length!==4)throw Error('Создайте все четыре анимации перед экспортом комплекта.');
+    if(all&&list.length<2)throw Error('Сначала создайте анимации удержания.');
     const data={format_version:'1.8.0',animations:{}};
-    for(const a of list)data.animations[a.name]=compile(a,g,cfg.calibrate);
+    for(const a of list)data.animations[a.name]=compile(a,g,true);
     Blockbench.export({type:'Bedrock Animation',extensions:['json'],name:itemName()+'.animation',savetype:'text',content:JSON.stringify(data,null,2)});
     message('JSON подготовлен. Проект не изменён.');
   }
@@ -226,31 +267,41 @@
     const input=el(type==='select'?'select':'input','');
     if(type==='select'){for(const [v,t] of Object.entries(opts)){const o=el('option','',t);o.value=v;input.append(o);}input.value=cfg[key];}
     else {input.type=type;if(type==='checkbox')input.checked=!!cfg[key];else input.value=cfg[key]??'';if(type==='number'&&opts){input.min=opts[0];input.max=opts[1];input.step=opts[2]||'any';}}
-    input.onchange=()=>{cfg[key]=type==='checkbox'?input.checked:type==='number'?Number(input.value):input.value;save();tick();if(key==='device'||key==='customFov'||key==='calibrate')renderPanel();};
+    input.onchange=()=>{cfg[key]=type==='checkbox'?input.checked:type==='number'?Number(input.value):input.value;save();tick();if(key==='device'||key==='customFov'||key==='itemName'||key==='boneName'||key==='safe')renderPanel();};
     row.append(input);parent.append(row);
   }
   function renderPanel(){
     if(!panel)return;panel.replaceChildren();
-    const head=el('div','zmp-head');const brand=el('div','');brand.append(el('div','zmp-eyebrow','ZRAZEFINE / STUDIO'),el('div','zmp-title','Animation Studio'));head.append(brand,button('Закрыть',()=>{panel.remove();panel=null;}));panel.append(head);
-    const tabs=el('div','zmp-tabs');for(const [id,title] of [['preview','Камера'],['animations','Анимации'],['export','Экспорт']]){const b=button(title,()=>{tab=id;renderPanel();});b.classList.toggle('active',tab===id);tabs.append(b);}panel.append(tabs);
-    if(tab==='preview'){
-      const s=section(panel,'Предпросмотр','Изменяет только камеру редактора.');
-      field(s,'Экран','device','select',{native:'16:9',iphone:'iPhone 19.5:9',android:'Android 20:9',ipad:'iPad 4:3',tablet:'16:10',custom:'Своё разрешение'});
-      if(cfg.device==='custom'){field(s,'Ширина','width','number',[100,10000,1]);field(s,'Высота','height','number',[100,10000,1]);}
-      field(s,'Свой вертикальный FOV','customFov','checkbox');if(cfg.customFov)field(s,'FOV','fov','number',[30,110,1]);
-      field(s,'Скрыть руки','hideHands','checkbox');field(s,'Безопасная рамка','safe','checkbox');if(cfg.safe)field(s,'Отступ, %','margin','number',[0,20,1]);
-      s.append(button('Проверить текущий кадр',()=>{inProject();showResult(screenCheck(bone()));}));
-    }else if(tab==='animations'){
-      const s=section(panel,'Шаблоны','Существующие анимации не перезаписываются.');field(s,'Имя предмета','itemName','text');field(s,'Кость','boneName','text');
-      s.append(button('Создать четыре анимации',createTemplates,true));
-      for(let i=0;i<roles.length;i++)s.append(button((byRole(roles[i])?'Готово · ':'Нет · ')+labels[i],()=>selectRole(roles[i])));
-      const q=section(panel,'Инструменты','Для выбранной анимации и указанной кости.');q.append(button('Замкнуть цикл',closeLoop),button('Проверить анимации',validate));
+    const head=el('div','zmp-head'), brand=el('div','');
+    brand.append(el('div','zmp-eyebrow','ZRAZEFINE / STUDIO 3.0'),el('div','zmp-title','Animation Studio'));
+    head.append(brand,button('Закрыть',()=>{panel.remove();panel=null;}));panel.append(head);
+    if(typeof Project==='undefined'||!Project||typeof Modes==='undefined'||!Modes.animate){
+      panel.append(el('div','zmp-muted','Откройте модель и режим Animate, затем откройте Studio заново.'));
     }else{
-      const s=section(panel,'Калибровка экспорта','Ручная поправка в координатах Bedrock. Подберите её по тесту в игре. Проект и камера не изменяются.');
-      field(s,'Применять к first / use_first','calibrate','checkbox');
-      if(cfg.calibrate){field(s,'Смещение X','dx','number',[-100,100,.1]);field(s,'Смещение Y','dy','number',[-100,100,.1]);field(s,'Смещение Z','dz','number',[-100,100,.1]);field(s,'Множитель размера','factor','number',[.01,10,.05]);}
-      const q=section(panel,'Файл анимаций','Обычный Bedrock JSON. Подключение к attachable выполняется в ресурс-паке.');
-      q.append(button('Проверить комплект',validate),button('Экспорт выбранной анимации',()=>exportFile(false)),button('Экспорт четырёх анимаций',()=>exportFile(true),true));
+      const s=section(panel,'1. Анимации','Выберите вид в верхней панели Blockbench. Нажмите нужную кнопку, затем настройте позу.');
+      field(s,'Имя предмета','itemName','text');
+      for(let i=0;i<roles.length;i++){const r=roles[i],a=byRole(r);s.append(button((a?'Открыть: ':'Создать: ')+labels[i],()=>selectRole(r)));}
+      const q=section(panel,'2. Проверка','Выбранный кадр и стык цикла.');
+      q.append(button('Проверить текущий кадр',()=>{inProject();showResult(screenCheck(bone()));}),button('Замкнуть цикл',closeLoop),button('Проверить комплект',validate));
+      const exp=section(panel,'3. Экспорт','Сохраните BBMODEL отдельно. JSON содержит анимации, а не модель.');
+      exp.append(button('Экспорт всех готовых анимаций',()=>exportFile(true),true),button('Экспорт выбранной анимации',()=>exportFile(false)));
+      panel.append(button(cameraOpen?'Камера — свернуть':'Камера — настройки',()=>{cameraOpen=!cameraOpen;renderPanel();}));
+      if(cameraOpen){
+        const c=section(panel,'Камера','Только предпросмотр. Сохраняет параметры устройства.');
+        field(c,'Экран','device','select',{native:'16:9',iphone:'iPhone 19.5:9',android:'Android 20:9',ipad:'iPad 4:3',tablet:'16:10',custom:'Своё разрешение'});
+        if(cfg.device==='custom'){field(c,'Ширина','width','number',[100,10000,1]);field(c,'Высота','height','number',[100,10000,1]);}
+        field(c,'Скрыть руки','hideHands','checkbox');field(c,'Безопасная рамка','safe','checkbox');if(cfg.safe)field(c,'Отступ, %','margin','number',[0,20,1]);
+        field(c,'Свой вертикальный FOV','customFov','checkbox');if(cfg.customFov)field(c,'FOV','fov','number',[30,110,1]);
+      }
+      const p=profile();
+      panel.append(button((advancedOpen?'Калибровка — свернуть':'Калибровка — '+(p?.enabled?'включена':'не настроена')),()=>{advancedOpen=!advancedOpen;renderPanel();}));
+      if(advancedOpen){
+        const c=section(panel,'Калибровка','Импортируйте JSON уже проверенного удержания того же предмета с той же геометрией и костью. Поправки применяются только при экспорте first / use_first, не к проекту.');
+        field(c,'Кость','boneName','text');
+        c.append(button('Импорт проверенной анимации',referenceCalibration));
+        if(p){c.append(el('div','zmp-muted','Эталон: '+p.reference+' · X/Y/Z: '+p.delta.map(v=>v.toFixed(2)).join(' / ')+' · Scale: '+p.scales.map(v=>v.toFixed(2)).join(' / ')));c.append(button(p.enabled?'Отключить калибровку':'Включить калибровку',()=>{setProfile({...p,enabled:!p.enabled});renderPanel();}));}
+        c.append(el('div','zmp-muted','Без эталона экспорт идёт без поправок. Совпадение с игровой камерой требует теста в Minecraft.'));
+      }
     }
     const result=el('pre','zmp-result');result.hidden=true;panel.append(result);
   }
@@ -280,13 +331,13 @@
         if(/^(right|left)arm$/i.test(node.name||''))arm=node;
         node=node.parent;
       }
-      if(arm&&!item&&cube.mesh)result.push(cube.mesh);
+      if(arm&&!item&&cube.mesh&&(!cube.scope||cube.scope===1||arm.scope===1))result.push(cube.mesh);
     }
     return result;
   }
   const plugin=typeof BBPlugin!=='undefined'?BBPlugin:Plugin;
   plugin.register(ID,{
-    title:'ZRAZEFINE Animation Studio',author:'ZRAZEFINE',description:'Bedrock item animation templates, mobile preview, loop tools, validation and calibrated JSON export.',icon:'smartphone',version:'2.0.0',min_version:'5.1.0',variant:'both',
+    title:'ZRAZEFINE Animation Studio',author:'ZRAZEFINE',description:'Simple Bedrock animation workflow, mobile preview, validation and per-item reference calibration.',icon:'smartphone',version:'3.0.0',min_version:'5.1.0',variant:'both',
     onload(){
       read();createOverlay();studio.studioLoad();
       action=new Action(ID+'_open',{name:'ZRAZEFINE Animation Studio',icon:'smartphone',click:openSettings});MenuBar.addAction(action,'tools');
