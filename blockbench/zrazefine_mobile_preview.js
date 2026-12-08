@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const ID = 'zrazefine_mobile_preview';
-  const defaults = { device: 'iphone', width: 2532, height: 1170, customFov: false, fov: 70, hideHands: true, safe: true, margin: 5, itemName: '', boneName: 'grip', calibrate: false, dx: 0, dy: 0, dz: 0, factor: 1, profiles: {}, sharedCalibration: true, simpleVersion: 3 };
+  const defaults = { device: 'iphone', width: 2532, height: 1170, customFov: false, fov: 70, hideHands: true, safe: true, margin: 5, itemName: '', boneName: 'grip', calibrate: false, dx: 0, dy: 0, dz: 0, factor: 1, profiles: {}, sharedCalibration: true, splitMarks: {}, simpleVersion: 3 };
   const ratios = { native: 16/9, iphone: 19.5/9, android: 20/9, ipad: 4/3, tablet: 16/10 };
   let cfg = {...defaults}, action, timer, overlay, safeFrame, badge, active, originalRender, wrappedRender, proto, dialog;
   const near = (a,b) => typeof a === 'number' && typeof b === 'number' && Math.abs(a-b) < 0.00001;
@@ -296,12 +296,86 @@
     out.push(screenCheck(g));
     showResult(out.join('\n'));
   }
+  function splitMarkKey(a){return profileKey()+':'+a.name;}
+  function marks(a){return cfg.splitMarks?.[splitMarkKey(a)]||{};}
+  function setMarks(a,v){cfg.splitMarks={...cfg.splitMarks,[splitMarkKey(a)]:v};save();}
+  function duration(a){return Math.max(Number(a.length)||0,Number(a.getMaxLength?.())||0);}
+  function roundTime(t){return Math.round(t*10000)/10000;}
+  function tk(t){return String(roundTime(t)).replace(/^([0-9]+)$/,'$1.0');}
+  function vector(v){
+    if(numeric(v))return [v,v,v];
+    if(Array.isArray(v)&&v.length===3&&v.every(numeric))return v.slice();
+    throw Error('Для разделения нужны числовые линейные кадры.');
+  }
+  function parseTrack(v){
+    if(numeric(v)||Array.isArray(v))return {constant:true,value:vector(v)};
+    const frames=Object.entries(v||{}).map(([k,p])=>{
+      if(!Number.isFinite(Number(k)))throw Error('Неизвестный формат ключевого кадра.');
+      if(p&&typeof p==='object'&&!Array.isArray(p)){
+        if(p.lerp_mode&&p.lerp_mode!=='linear')throw Error('Для разделения используйте Linear.');
+        if(p.pre!==undefined&&p.post!==undefined&&JSON.stringify(vector(p.pre))!==JSON.stringify(vector(p.post)))throw Error('Разрыв позы pre/post. Разделите вручную.');
+        p=p.post??p.pre;
+      }
+      return [Number(k),vector(p)];
+    }).sort((a,b)=>a[0]-b[0]);
+    if(!frames.length)throw Error('Пустой канал.');
+    return {frames};
+  }
+  function sampleTrack(track,t){
+    if(track.constant)return track.value.slice();
+    const f=track.frames;
+    if(t<=f[0][0])return f[0][1].slice();
+    for(let i=1;i<f.length;i++)if(t<=f[i][0]){
+      const [a,p]=f[i-1],[b,q]=f[i];
+      return p.map((v,j)=>v+(q[j]-v)*(t-a)/(b-a));
+    }
+    return f[f.length-1][1].slice();
+  }
+  function splitAnimation(data,start,end,len){
+    if(![start,end,len].every(numeric)||!(start>0&&end>start&&len>end))throw Error('Укажите две границы внутри анимации.');
+    if(Object.keys(data).some(k=>!['loop','animation_length','bones'].includes(k)))throw Error('Специальные параметры или события: экспортируйте анимацию целиком.');
+    const pieces=[[0,start],[start,end],[end,len]].map(([from,to],i)=>({from,to,out:{...(i===1?{loop:true}:{}),animation_length:roundTime(to-from),bones:{}}}));
+    for(const [name,b] of Object.entries(data.bones||{})){
+      for(const p of pieces)p.out.bones[name]={};
+      for(const [ch,value] of Object.entries(b)){
+        if(!channels.includes(ch))throw Error('Неподдерживаемый канал '+ch);
+        const track=parseTrack(value),a=sampleTrack(track,start),z=sampleTrack(track,end);
+        if(a.some((v,i)=>Math.abs(v-z[i])>0.001))throw Error('Позы не совпадают: '+name+' / '+ch+'. Выберите одинаковые кадры.');
+        for(const p of pieces){
+          if(track.constant){p.out.bones[name][ch]=value;continue;}
+          const result={'0.0':sampleTrack(track,p.from)};
+          for(const [t,v] of track.frames)if(t>p.from+0.00005&&t<p.to-0.00005)result[tk(t-p.from)]=v.slice();
+          result[tk(p.to-p.from)]=sampleTrack(track,p.to);
+          p.out.bones[name][ch]=result;
+        }
+      }
+    }
+    return pieces.map(p=>p.out);
+  }
+  function markBoundary(key){
+    inProject();const a=current(),t=roundTime(Number(Timeline.time));
+    if(!/\.use_(first|third)$/.test(a.name))throw Error('Выберите анимацию использования.');
+    if(!numeric(t)||t<=0||t>=duration(a))throw Error('Выберите время внутри анимации.');
+    setMarks(a,{...marks(a),[key]:t,enabled:false});renderPanel();
+  }
+  function enableSplit(){
+    const a=current(),m=marks(a);
+    const parts=splitAnimation(compile(a,bone(),true),m.start,m.end,duration(a));
+    setMarks(a,{...m,enabled:true});renderPanel();
+    showResult('Границы совпадают. Длительности: '+parts.map(p=>p.animation_length+' с').join(' / ')+'. Разделение применяется при экспорте.');
+  }
   function exportFile(all){
     inProject();const g=bone();
     const list=all?roles.map(byRole).filter(Boolean):[current()];
     if(!list.length)throw Error('Нет анимаций для экспорта.');
     const data={format_version:'1.8.0',animations:{}};
-    for(const a of list)data.animations[a.name]=compile(a,g,true);
+    for(const a of list){
+      const m=marks(a),dataA=compile(a,g,true);
+      if(m.enabled){
+        const p=splitAnimation(dataA,m.start,m.end,duration(a));
+        for(let i=0;i<3;i++)data.animations[a.name+'_'+['start','loop','end'][i]]=p[i];
+      }else data.animations[a.name]=dataA;
+    }
     Blockbench.export({type:'Bedrock Animation',extensions:['json'],name:itemName()+'.animation',savetype:'text',content:JSON.stringify(data,null,2)});
     message(effectiveProfile(g)?.enabled?'JSON подготовлен с поправкой первого лица.':'JSON подготовлен без калибровки.');
   }
@@ -321,7 +395,7 @@
   function renderPanel(){
     if(!panel)return;panel.replaceChildren();
     const head=el('div','zmp-head'), brand=el('div','');
-    brand.append(el('div','zmp-eyebrow','ZRAZEFINE / STUDIO 3.1.0'),el('div','zmp-title','Animation Studio'));
+    brand.append(el('div','zmp-eyebrow','ZRAZEFINE / STUDIO 3.2.0'),el('div','zmp-title','Animation Studio'));
     head.append(brand,button('Закрыть',()=>{panel.remove();panel=null;}));panel.append(head);
     if(typeof Project==='undefined'||!Project||typeof Modes==='undefined'||!Modes.animate){
       panel.append(el('div','zmp-muted','Откройте модель и режим Animate, затем откройте Studio заново.'));
@@ -331,6 +405,11 @@
       for(let i=0;i<roles.length;i++){const r=roles[i],a=byRole(r);s.append(button((a?'Открыть: ':'Создать: ')+labels[i],()=>selectRole(r)));}
       const q=section(panel,'2. Проверка','Выбранный кадр и стык цикла.');
       q.append(button('Повторить начало',repeatStart,true),button('Проверить текущий кадр',()=>{inProject();showResult(screenCheck(bone()));}),button('Замкнуть цикл',closeLoop),button('Проверить комплект',validate));
+      const selected=ac().selected,m=selected?marks(selected):{};
+      const loop=section(panel,'Начало / цикл / конец','Выберите границы на таймлайне. Исходные кадры не меняются.');
+      loop.append(button('Начало цикла: '+(m.start??'—'),()=>markBoundary('start')),button('Конец цикла: '+(m.end??'—'),()=>markBoundary('end')),button('Проверить и разделить',enableSplit,true));
+      loop.append(el('div','zmp-muted',m.enabled?'Разделение включено при экспорте.':'Экспорт целиком.'));
+      loop.append(button('Сбросить разделение',()=>{setMarks(current(),{});renderPanel();}));
       const exp=section(panel,'3. Экспорт','Сохраните BBMODEL отдельно. JSON содержит анимации, а не модель.');
       exp.append(button('Экспорт всех готовых анимаций',()=>exportFile(true),true),button('Экспорт выбранной анимации',()=>exportFile(false)));
       panel.append(button(cameraOpen?'Камера — свернуть':'Камера — настройки',()=>{cameraOpen=!cameraOpen;renderPanel();}));
@@ -391,7 +470,7 @@
   }
   const plugin=typeof BBPlugin!=='undefined'?BBPlugin:Plugin;
   plugin.register(ID,{
-    title:'ZRAZEFINE Animation Studio',author:'ZRAZEFINE',description:'Simple Bedrock animation workflow, mobile preview, validation and per-item reference calibration.',icon:'smartphone',version:'3.1.0',min_version:'5.1.0',variant:'both',
+    title:'ZRAZEFINE Animation Studio',author:'ZRAZEFINE',description:'Simple Bedrock animation workflow, mobile preview, validation and per-item reference calibration.',icon:'smartphone',version:'3.2.0',min_version:'5.1.0',variant:'both',
     onload(){
       read();createOverlay();studio.studioLoad();
       action=new Action(ID+'_open',{name:'ZRAZEFINE Animation Studio',icon:'smartphone',click:openSettings});MenuBar.addAction(action,'tools');
