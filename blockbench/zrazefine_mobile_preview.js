@@ -95,6 +95,11 @@
     const duration=isUse?1:1;
     const a=new (ac())({name:nameFor(role),length:duration,loop:isUse?'once':'loop',scope:g.scope});
     a.scope=g.scope;
+    // Register and select before creating keyframes: the editor updates Animation.selected.length.
+    a.add(true);
+    a.select();
+    if(ac().selected!==a)throw Error('Blockbench не выбрал новую анимацию. Выберите её слева и добавьте кадры вручную.');
+    if(typeof g.select==='function')g.select();
     const b=a.getBoneAnimator(g);
     if(!b)throw Error('Кость вне области анимации. Проверьте Scope.');
     for(const ch of channels){
@@ -103,7 +108,7 @@
       createFrame(b,ch,0,p,false);
       if(isUse)createFrame(b,ch,duration,p,false);
     }
-    a.setLength(duration);a.add(true);a.select();
+    a.setLength(duration);
     if(typeof g.select==='function')g.select();
     if(typeof Timeline!=='undefined'&&typeof Timeline.setTime==='function')Timeline.setTime(0);
     if(typeof Animator!=='undefined'&&Animator.preview)Animator.preview();
@@ -273,7 +278,7 @@
   function renderPanel(){
     if(!panel)return;panel.replaceChildren();
     const head=el('div','zmp-head'), brand=el('div','');
-    brand.append(el('div','zmp-eyebrow','ZRAZEFINE / STUDIO 3.0'),el('div','zmp-title','Animation Studio'));
+    brand.append(el('div','zmp-eyebrow','ZRAZEFINE / STUDIO 3.0.1'),el('div','zmp-title','Animation Studio'));
     head.append(brand,button('Закрыть',()=>{panel.remove();panel=null;}));panel.append(head);
     if(typeof Project==='undefined'||!Project||typeof Modes==='undefined'||!Modes.animate){
       panel.append(el('div','zmp-muted','Откройте модель и режим Animate, затем откройте Studio заново.'));
@@ -337,7 +342,7 @@
   }
   const plugin=typeof BBPlugin!=='undefined'?BBPlugin:Plugin;
   plugin.register(ID,{
-    title:'ZRAZEFINE Animation Studio',author:'ZRAZEFINE',description:'Simple Bedrock animation workflow, mobile preview, validation and per-item reference calibration.',icon:'smartphone',version:'3.0.0',min_version:'5.1.0',variant:'both',
+    title:'ZRAZEFINE Animation Studio',author:'ZRAZEFINE',description:'Simple Bedrock animation workflow, mobile preview, validation and per-item reference calibration.',icon:'smartphone',version:'3.0.1',min_version:'5.1.0',variant:'both',
     onload(){
       read();createOverlay();studio.studioLoad();
       action=new Action(ID+'_open',{name:'ZRAZEFINE Animation Studio',icon:'smartphone',click:openSettings});MenuBar.addAction(action,'tools');
