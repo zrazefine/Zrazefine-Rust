@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const ID = 'zrazefine_mobile_preview';
-  const defaults = { device: 'iphone', width: 2532, height: 1170, customFov: false, fov: 70, hideHands: true, safe: true, margin: 5, itemName: '', boneName: 'grip', calibrate: false, dx: 0, dy: 0, dz: 0, factor: 1, profiles: {}, simpleVersion: 3 };
+  const defaults = { device: 'iphone', width: 2532, height: 1170, customFov: false, fov: 70, hideHands: true, safe: true, margin: 5, itemName: '', boneName: 'grip', calibrate: false, dx: 0, dy: 0, dz: 0, factor: 1, profiles: {}, sharedCalibration: true, simpleVersion: 3 };
   const ratios = { native: 16/9, iphone: 19.5/9, android: 20/9, ipad: 4/3, tablet: 16/10 };
   let cfg = {...defaults}, action, timer, overlay, safeFrame, badge, active, originalRender, wrappedRender, proto, dialog;
   const near = (a,b) => typeof a === 'number' && typeof b === 'number' && Math.abs(a-b) < 0.00001;
@@ -199,8 +199,28 @@
     }
     throw Error('Калибровка не применяется к выражениям MoLang. Отключите её для экспорта.');
   }
+  // Reference pose correction for the standard six-bone item rig.
+  const referenceRig=[
+    ['grip',[6,14,-1.7]],['rightItem',[6,15,1]],['rightArm',[5,22,0]],
+    ['body',[0,24,0]],['waist',[0,12,0]],['root',[0,0,0]]
+  ];
+  const sharedProfile={enabled:true,delta:[3.5,-17,2],scales:[1.15,1.15,1.15],reference:'Standard item rig'};
+  function compatibleRig(g){
+    let n=g;
+    for(const [name,pivot] of referenceRig){
+      if(!n||typeof n!=='object'||n.name!==name||!n.origin||!pivot.every((v,i)=>Math.abs(Number(n.origin[i])-v)<0.001))return false;
+      if(n.rotation&&Array.from(n.rotation).some(v=>Math.abs(Number(v))>0.001))return false;
+      n=n.parent;
+    }
+    return !n||n==='root';
+  }
+  function effectiveProfile(g){
+    const p=profile();
+    if(p)return p;
+    return cfg.sharedCalibration&&compatibleRig(g)?sharedProfile:null;
+  }
   function compile(a,g,calibrate){
-    const data=rawCompile(a), p=profile();
+    const data=rawCompile(a), p=effectiveProfile(g);
     if(calibrate&&p?.enabled&&/\.(first|use_first)$/.test(a.name)){
       const b=data.bones?.[g.name];
       if(!b)throw Error('В '+a.name+' отсутствует кость '+g.name);
@@ -256,11 +276,10 @@
     inProject();const g=bone();
     const list=all?roles.map(byRole).filter(Boolean):[current()];
     if(!list.length)throw Error('Нет анимаций для экспорта.');
-    if(all&&list.length<2)throw Error('Сначала создайте анимации удержания.');
     const data={format_version:'1.8.0',animations:{}};
     for(const a of list)data.animations[a.name]=compile(a,g,true);
     Blockbench.export({type:'Bedrock Animation',extensions:['json'],name:itemName()+'.animation',savetype:'text',content:JSON.stringify(data,null,2)});
-    message('JSON подготовлен. Проект не изменён.');
+    message(effectiveProfile(g)?.enabled?'JSON подготовлен с поправкой первого лица.':'JSON подготовлен без калибровки.');
   }
   function showResult(t){const el=panel?.querySelector('.zmp-result');if(el){el.textContent=t;el.hidden=false;}else message(t);}
   function run(fn){try{fn();}catch(e){showResult(e.message||String(e));message(e.message||String(e));}}
@@ -272,13 +291,13 @@
     const input=el(type==='select'?'select':'input','');
     if(type==='select'){for(const [v,t] of Object.entries(opts)){const o=el('option','',t);o.value=v;input.append(o);}input.value=cfg[key];}
     else {input.type=type;if(type==='checkbox')input.checked=!!cfg[key];else input.value=cfg[key]??'';if(type==='number'&&opts){input.min=opts[0];input.max=opts[1];input.step=opts[2]||'any';}}
-    input.onchange=()=>{cfg[key]=type==='checkbox'?input.checked:type==='number'?Number(input.value):input.value;save();tick();if(key==='device'||key==='customFov'||key==='itemName'||key==='boneName'||key==='safe')renderPanel();};
+    input.onchange=()=>{cfg[key]=type==='checkbox'?input.checked:type==='number'?Number(input.value):input.value;save();tick();if(key==='device'||key==='customFov'||key==='itemName'||key==='boneName'||key==='safe'||key==='sharedCalibration')renderPanel();};
     row.append(input);parent.append(row);
   }
   function renderPanel(){
     if(!panel)return;panel.replaceChildren();
     const head=el('div','zmp-head'), brand=el('div','');
-    brand.append(el('div','zmp-eyebrow','ZRAZEFINE / STUDIO 3.0.1'),el('div','zmp-title','Animation Studio'));
+    brand.append(el('div','zmp-eyebrow','ZRAZEFINE / STUDIO 3.0.2'),el('div','zmp-title','Animation Studio'));
     head.append(brand,button('Закрыть',()=>{panel.remove();panel=null;}));panel.append(head);
     if(typeof Project==='undefined'||!Project||typeof Modes==='undefined'||!Modes.animate){
       panel.append(el('div','zmp-muted','Откройте модель и режим Animate, затем откройте Studio заново.'));
@@ -299,13 +318,19 @@
         field(c,'Свой вертикальный FOV','customFov','checkbox');if(cfg.customFov)field(c,'FOV','fov','number',[30,110,1]);
       }
       const p=profile();
-      panel.append(button((advancedOpen?'Калибровка — свернуть':'Калибровка — '+(p?.enabled?'включена':'не настроена')),()=>{advancedOpen=!advancedOpen;renderPanel();}));
+      let sharedOK=false;try{sharedOK=compatibleRig(bone());}catch(_){}
+      const status=p?(p.enabled?'индивидуальная':'отключена'):(cfg.sharedCalibration&&sharedOK?'автоматическая':'без поправок');
+      panel.append(button((advancedOpen?'Калибровка — свернуть':'Калибровка — '+status),()=>{advancedOpen=!advancedOpen;renderPanel();}));
       if(advancedOpen){
         const c=section(panel,'Калибровка','Импортируйте JSON уже проверенного удержания того же предмета с той же геометрией и костью. Поправки применяются только при экспорте first / use_first, не к проекту.');
         field(c,'Кость','boneName','text');
+        field(c,'Общая калибровка','sharedCalibration','checkbox');
+        c.append(el('div','zmp-muted',sharedOK?'Стандартная структура костей найдена. Общая поправка: X +3.5, Y -17, Z +2; масштаб ×1.15.':'Структура костей отличается. Общая поправка не применяется.'));
+        c.append(el('div','zmp-muted','Индивидуальный эталон имеет приоритет над общей калибровкой.'));
         c.append(button('Импорт проверенной анимации',referenceCalibration));
         if(p){c.append(el('div','zmp-muted','Эталон: '+p.reference+' · X/Y/Z: '+p.delta.map(v=>v.toFixed(2)).join(' / ')+' · Scale: '+p.scales.map(v=>v.toFixed(2)).join(' / ')));c.append(button(p.enabled?'Отключить калибровку':'Включить калибровку',()=>{setProfile({...p,enabled:!p.enabled});renderPanel();}));}
-        c.append(el('div','zmp-muted','Без эталона экспорт идёт без поправок. Совпадение с игровой камерой требует теста в Minecraft.'));
+        if(p)c.append(button('Удалить индивидуальную поправку',()=>{delete cfg.profiles[profileKey()];save();renderPanel();}));
+        c.append(el('div','zmp-muted','Общая поправка — экспериментальный стартовый профиль. В редакторе поза не меняется. Проверьте результат в игре.'));
       }
     }
     const result=el('pre','zmp-result');result.hidden=true;panel.append(result);
@@ -342,7 +367,7 @@
   }
   const plugin=typeof BBPlugin!=='undefined'?BBPlugin:Plugin;
   plugin.register(ID,{
-    title:'ZRAZEFINE Animation Studio',author:'ZRAZEFINE',description:'Simple Bedrock animation workflow, mobile preview, validation and per-item reference calibration.',icon:'smartphone',version:'3.0.1',min_version:'5.1.0',variant:'both',
+    title:'ZRAZEFINE Animation Studio',author:'ZRAZEFINE',description:'Simple Bedrock animation workflow, mobile preview, validation and per-item reference calibration.',icon:'smartphone',version:'3.0.2',min_version:'5.1.0',variant:'both',
     onload(){
       read();createOverlay();studio.studioLoad();
       action=new Action(ID+'_open',{name:'ZRAZEFINE Animation Studio',icon:'smartphone',click:openSettings});MenuBar.addAction(action,'tools');
